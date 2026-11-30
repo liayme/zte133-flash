@@ -69,7 +69,7 @@ class ValidatorTests(unittest.TestCase):
         self.reject(system(p), "CONTROL board")
         self.reject(system(), "unknown/unadapted", base="0" * 64)
         for key, bad in (("metadata_version", "1.2"), ("compat_version", "2.0"),
-                         ("supported_devices", ["other"]), ("supported_devices", ["skyworth,sk-d840n", "zte,133", "zte,133"]),
+                         ("supported_devices", ["other", "other"]),
                          ("version", {"board": BOARD, "target": "other"})):
             m = meta()
             m[key] = bad
@@ -435,10 +435,12 @@ class F7005Tests(EngineHarness, unittest.TestCase):
                     "wrong metadata board/target")
         self.reject(self.package(metadata=meta(board=F7005_BOARD,
                                                devices=("skyworth,sk-d840n",))),
-                    "missing/duplicate supported device identifiers")
-        self.reject(self.package(metadata=meta(board=F7005_BOARD,
-                                               devices=("zte,f7005mv3", "zte,f7005mv3"))),
-                    "missing/duplicate supported device identifiers")
+                    "missing supported device identifiers")
+        # Identical duplicates are harmless and have been produced by
+        # OpenWrt's append-metadata; they must not block a stock sysupgrade.
+        self.core.validate(self.package(metadata=meta(board=F7005_BOARD,
+                                                      devices=("zte,f7005mv3", "zte,f7005mv3"))),
+                           layout="f7005")
         # And the D840N layout must not accept an F7005-metadata package either.
         with self.assertRaises(ValidationError) as raised:
             self.core.validate(system(metadata=meta_f7005()), layout="d840n-ubi")
@@ -513,6 +515,23 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.assertNotIn(("erase", 0x1800000), nand.events)
         self.assertEqual(nand.read(0x1820000, 4), b"UBI#")
         self.assertEqual(nand.read(0x1861000, 8), squashfs(300000)[:8])
+
+    def test_stock_sysupgrade_without_dtb_uses_fit_dtb(self):
+        # OpenWrt sysupgrade-tar.sh packs CONTROL/kernel/root only; for a FIT
+        # the DTB is inside the kernel container and must still be validated
+        # and written to the dtb slot.
+        p = sys_parts_f7005()
+        del p["dtb"]
+        p["kernel"] = fit(dtb=fdt_f7005())
+        p["rootfs.ubi"] = squashfs(300000)
+        data = system(p, prefix=F7005_PREFIX)
+        result = self.core.validate(data, layout="f7005")
+        self.assertEqual(result.count, 3)
+        self.assertEqual(result.root_generated, 1)
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        rc, error = self.execute(data, nand, "f7005")
+        self.assertEqual(rc, 0, error)
+        self.assertEqual(nand.read(0x1700000, 4), b"\xd0\x0d\xfe\xed")
 
     def test_rejects_non_ubi_or_unaligned_root(self):
         self.reject(self.package({"rootfs.ubi": ubi(0x18000)}), "PEB-aligned")

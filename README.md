@@ -35,7 +35,7 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 | --- | --- | --- | --- |
 | bootweb 程序（裸数据） | `bootweb-f7005.bin` | 126,072 B | `fcdf681d…a3f3c0` |
 | bootweb 程序（uImage，写 `0x700000`） | `bootweb-f7005.img` | 126,136 B | `f96c7b66…5dc7104` |
-| bootweb 程序（新增 UBI 生成，未刷入） | `bootweb-f7005-ubi.img` | 132,344 B | `e0df8d41…2e126e4a` |
+| bootweb 程序（含 UBI 现场生成，已刷入 `0x700000`） | `bootweb-f7005-ubi.img` | 133,160 B | `f1867936…3add93ce` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5008b8a1…51be9680` |
@@ -121,7 +121,7 @@ nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000
 
 > `bootm` 会改写内存里的镜像；执行过一次普通 `bootm` 后必须重新 `nand read`，否则再带 `serve` 会报 `Wrong Image Format`。
 
-### 3. bootweb 网页刷机（预构建 UBI 已实机验证；squashfs 现场生成待实机）
+### 3. bootweb 网页刷机（预构建 UBI 与 squashfs 现场生成均已实机验证）
 
 bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`。
 

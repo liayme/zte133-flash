@@ -92,15 +92,16 @@ int bw_json_metadata(const uint8_t *data,size_t length,uint32_t layout,char *err
         return bw_fail(error,"wrong metadata board/target");
     dev=prop(&p,0,"supported_devices");
     if(dev>=p.count||p.t[dev].type!='[')return bw_fail(error,"missing supported_devices array");
-    /* Every device required by the runtime layout must appear exactly once;
-     * other entries are tolerated (upstream lists supersets). */
+    /* Every device required by the runtime layout must appear at least once;
+     * identical duplicates are tolerated (OpenWrt append-metadata has emitted
+     * them), other entries are tolerated as upstream supersets. */
     for(i=0;li->devices[i];i++) {
         unsigned hits=0;unsigned j;
         for(j=dev+1;j<p.t[dev].next;j=p.t[j].next) {
             if(p.t[j].type!='"')return bw_fail(error,"invalid supported_devices item");
             if(is_string(&p,j,li->devices[i]))hits++;
         }
-        if(hits!=1)return bw_fail(error,"missing/duplicate supported device identifiers");
+        if(!hits)return bw_fail(error,"missing supported device identifiers");
     }
     return 0;
 }

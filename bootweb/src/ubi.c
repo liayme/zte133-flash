@@ -93,6 +93,11 @@ static void peb(uint8_t *p, uint32_t image_seq, uint8_t vol_type,
         bw_copy(p+UBI_DATA_OFFSET,data,length);
     }
 }
+size_t bw_ubi_length(size_t root_len,uint32_t peb_count) {
+    size_t pebs=(root_len+UBI_LEB_SIZE-1)/UBI_LEB_SIZE;
+    if(pebs+UBI_LAYOUT_PEBS>peb_count)return 0;
+    return (UBI_LAYOUT_PEBS+pebs)*UBI_PEB_SIZE;
+}
 int bw_ubi_build(const void *root,size_t root_len,uint32_t peb_count,
                  void *out,size_t out_capacity,size_t *out_len,
                  char error[BW_ERROR_SIZE]) {

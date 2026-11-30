@@ -41,7 +41,7 @@ static int tar(const uint8_t *p,size_t n,int system,const char *dir,const char *
             if(n-pos<1024||!all_zero(h,n-pos))return bw_fail(error,"truncated/concatenated tar end");
             /* D5 kernel+dtb-only packages may omit root; CONTROL/kernel/dtb
              * are always mandatory. */
-            if(system ? ((seen&15u)!=15u) : (seen!=((1u<<count)-1)))
+            if(system ? ((seen&11u)!=11u) : (seen!=((1u<<count)-1)))
                 return bw_fail(error,"missing archive member");
             return 0;
         }
@@ -162,7 +162,20 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
                m[3].len>li->root_capacity)
                 return bw_fail(error,"image exceeds fixed partition capacity");
         }
-        if(kernel(p+m[1].off,m[1].len,error)||bw_fdt_layout(p+m[2].off,m[2].len,layout,error))return -1;
+        if(kernel(p+m[1].off,m[1].len,error))return -1;
+        if(!m[2].len) {
+            /* Stock sysupgrade-tar.sh carries kernel+root only. For a FIT the
+             * DTB is embedded in the kernel container; extract it so the same
+             * partition-table validation still runs. */
+            const uint8_t *dtb;size_t dtb_len;
+            if(bw_be32(p+m[1].off)!=0xd00dfeed)
+                return bw_fail(error,"missing dtb member");
+            if(bw_fit_dtb(p+m[1].off,m[1].len,&dtb,&dtb_len,error))return -1;
+            if(dtb_len>(layout==BW_LAYOUT_F7005?0x10000u:0x100000u))
+                return bw_fail(error,"embedded DTB exceeds partition capacity");
+            m[2].off=(size_t)(dtb-p);m[2].len=dtb_len;
+        }
+        if(bw_fdt_layout(p+m[2].off,m[2].len,layout,error))return -1;
         if(layout==BW_LAYOUT_F7005) {
             span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
             /* One full erase block: the writer always erases whole blocks, and
@@ -181,8 +194,11 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
             span(&r.writes[2],p,m[1],"kernel",0x300000u,BW_KERNEL_D840N_CAPACITY);r.count=3;
         }
         if(r.root_generated) {
-            /* bw_execute() fills these after building the UBI stream. */
-            r.writes[0].data_offset=0;r.writes[0].length=0;
+            /* Show the real write size in the confirmation plan; the UBI
+             * stream itself is built at execute time. */
+            r.writes[0].length=bw_ubi_length(m[3].len,
+                                             li->root_capacity/BW_ERASE_SIZE);
+            r.writes[0].data_offset=0;
             bw_zero(r.writes[0].sha256,sizeof(r.writes[0].sha256));
         }
     }

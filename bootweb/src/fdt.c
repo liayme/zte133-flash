@@ -250,6 +250,9 @@ static int d840nubi(struct tree *t,char *error) {
 struct fit {
     char image[FIT_MAX][FIT_NAME+1];
     unsigned data[FIT_MAX];
+    const uint8_t *raw[FIT_MAX];
+    size_t raw_len[FIT_MAX];
+    unsigned char flat_dt[FIT_MAX];
     unsigned images,configs,refs,seen_images,seen_configs;
     char ref[FIT_MAX][FIT_NAME+1];
 };
@@ -287,7 +290,12 @@ static int fit_visit(void *v,const char *path,const char *name,const uint8_t *p,
     if(k&&bw_string(name,"data")) {
         int i=image_slot(f,leaf);
         if(i<0||!n)return -1;
-        f->data[i]=1;
+        f->data[i]=1;f->raw[i]=p;f->raw_len[i]=n;
+    }
+    if(k&&bw_string(name,"type")&&n>=7&&bw_equal(p,"flat_dt",7)) {
+        int i=image_slot(f,leaf);
+        if(i<0)return -1;
+        f->flat_dt[i]=1;
     }
     k=direct_child(path,"/configurations/",leaf,sizeof(leaf));
     if(k<0)return -1;
@@ -311,6 +319,22 @@ int bw_fit_check(const uint8_t *data,size_t length,char *error) {
             if(bw_string(f.image[j],f.ref[i])&&f.data[j]) {found=1;break;}
         if(!found)return bw_fail(error,"FIT kernel image is missing/empty");
     }
+    return 0;
+}
+int bw_fit_dtb(const uint8_t *data,size_t length,const uint8_t **out,size_t *out_len,char *error) {
+    struct tree t;struct fit f;unsigned i,hit=0;
+    if(out)*out=0;if(out_len)*out_len=0;
+    if(open_tree(&t,data,length))return bw_fail(error,"invalid FIT header");
+    bw_zero(&f,sizeof(f));
+    if(walk(&t,fit_visit,&f))return bw_fail(error,"invalid FIT structure");
+    for(i=0;i<f.images;i++) {
+        if(f.flat_dt[i]&&f.raw_len[i]) {
+            if(hit++)return bw_fail(error,"FIT carries multiple flat_dt images");
+            if(out)*out=f.raw[i];
+            if(out_len)*out_len=f.raw_len[i];
+        }
+    }
+    if(!hit)return bw_fail(error,"FIT carries no flat_dt image");
     return 0;
 }
 int bw_fdt_layout(const uint8_t *data,size_t length,uint32_t layout,char *error) {

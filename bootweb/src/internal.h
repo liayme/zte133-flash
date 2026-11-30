@@ -18,6 +18,7 @@ uint32_t bw_crc32_ubi(const void *, size_t);
 /* Build a complete PEB-aligned UBI stream from a raw squashfs root:
  * layout volume (rootfs static + empty rootfs_data dynamic) + rootfs PEBs.
  * The caller writes the stream through the ordinary bad-block-skipping path. */
+size_t bw_ubi_length(size_t, uint32_t);
 int bw_ubi_build(const void *, size_t, uint32_t, void *, size_t, size_t *,
                  char error[BW_ERROR_SIZE]);
 int bw_hex64(const char *);
@@ -30,6 +31,7 @@ int bw_json_metadata(const uint8_t *, size_t, uint32_t layout, char *);
 int bw_fdt_layout(const uint8_t *, size_t, uint32_t, char *);
 /* Container gate for a FIT (.itb) kernel member; verifies structure only. */
 int bw_fit_check(const uint8_t *, size_t, char *);
+int bw_fit_dtb(const uint8_t *, size_t, const uint8_t **, size_t *, char *);
 /* Maps an installed partition DTB to its layout id; fails closed when the
  * table matches neither supported layout (D840N V13 / F7005MV3). */
 int bw_fdt_detect(const uint8_t *, size_t, uint32_t *);

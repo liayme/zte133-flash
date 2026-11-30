@@ -425,7 +425,7 @@ saveenv
 
 - 断电/擦写中断等异常场景测试；
 - `env.needs_repair` 的 CRC/version 口径需要与本站 U-Boot env 实现核对；
-- 标准 `sysupgrade.bin`（裸 squashfs root）现场生成 UBI 已通过主机单元测试，尚未在真机执行写入。
+- ~~标准 `sysupgrade.bin`（裸 squashfs root）现场生成 UBI 尚未在真机执行写入~~ —— 已完成实机验证，见 11.4。
 
 ### 11.4 标准 sysupgrade.bin 支持（2026-11-30 新增）
 
@@ -445,6 +445,8 @@ bootweb 现在同时接受两种 root：
 - 生成流仍走原有“跳过坏块、LEB 编号不变”的写入路径；
 - `image_seq` 由 squashfs 内容 CRC 派生，换包后序列号随之变化。
 
-验证情况：主机侧 67 项测试全部通过，包括生成 UBI 的卷表/头字段、首块坏块重定位、以及原预构建 UBI 路径不回归；用真实 `sysupgrade.bin` 的 7,564,288 B root 生成 8,126,464 B UBI，与 `ubinize`（同 PEB/page/vol_size）字节级完全一致。真机尚未执行该模式写入。
+验证情况：主机侧 68 项测试全部通过，包括生成 UBI 的卷表/头字段、首块坏块重定位、以及原预构建 UBI 路径不回归；用真实 `sysupgrade.bin` 的 7,564,288 B root 生成 8,126,464 B UBI，与 `ubinize`（同 PEB/page/vol_size）字节级完全一致。
+
+真机验证（2026-11-30，`bootweb-f7005-ubi.img` 133,160 B，已写入 `0x700000`，回读 CRC32 `0x402f70e6` 与主机一致）：直接上传标准 `sysupgrade.bin` → 确认页显示 root 生成 8,126,464 B → 执行 3/3 success → 重启进入 Linux 7.3.6。`mtdinfo -u` 显示 `rootfs` 60 LEB（7.2 MiB）、`rootfs_data` 1752 LEB（212.1 MiB），`/overlay` 可用 189.3 MiB。标准 sysupgrade 的重复 `supported_devices` 与缺失 `dtb` 成员（改从 FIT 内嵌 DTB 提取）均已兼容。
 
 > 命名提醒：本文中的 `bootweb.bin` 指网页刷机包；bootweb 程序本身是 `bootweb-f7005.img`（uImage，写入 `0x700000`），两者不要混用。
