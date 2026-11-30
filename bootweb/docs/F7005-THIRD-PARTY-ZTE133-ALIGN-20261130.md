@@ -1,0 +1,389 @@
+# bootweb 接入指南 —— 面向第三方固件维护者（F7005MV3 / zte133-openwrt）
+
+> 版本：2026-11-30
+> 读者：第三方固件（`zte133-openwrt`）的维护者
+> 目的：说明 bootweb 是什么、怎么工作、为什么要求你改这三处，以及具体怎么改。
+> 约束：**不改 U-Boot 二进制**；bootweb 已刷在设备上，你只需要让固件与它的约定一致。
+
+---
+
+## 0. 一页结论
+
+bootweb 是运行在 **U-Boot 阶段**的裸机刷机/恢复程序，不是 Linux 里的服务。它安装固件的方式是**按固定偏移整块擦写 kernel / dtb / ubi 三个分区**，所以它要求你的固件满足三项约定：
+
+1. **分区表**与 bootweb 的固定表逐项一致（偏移、大小、label、只读属性、DT 顺序）。
+2. **安装包**是 tar + fwtool 元数据，kernel 可以是 FIT，但必须另带一份 dtb，root 必须是**已做好的整块 UBI 容器**。
+3. **U-Boot 环境变量**（不是 U-Boot 二进制）改为先引导 bootweb、再引导 FIT kernel。
+
+三处缺一不可。第 2 节解释 bootweb 原理，第 3 节解释为什么必须这样改，第 4 节给出可直接照抄的修改。
+
+---
+
+## 1. bootweb 的启动链
+
+```
+上电
+ → BootROM（校验 0x0..0x280000）
+ → 原厂 U-Boot（二进制不动）
+ → bootcmd 第一条：nand read 0x98000000 0x700000 0x100000
+ → bootm 0x98000000
+      ├─ Reset 键按住 3 秒（或带 serve 参数）→ 进入网页刷机服务
+      └─ 未按/未按满 → 立即返回，U-Boot 继续读 kernel 正常启动（对正常启动零影响）
+ → 服务结束/重启 → 回到 U-Boot → 读 kernel → bootm
+```
+
+bootweb 镜像本身：
+
+| 项 | 值 |
+| --- | --- |
+| 形态 | legacy uImage（os=U-Boot 0x11、arch=ARM64 0x16、type=standalone 1） |
+| 链接/加载地址 | `0x98000000`（实测可用 DRAM 窗口内） |
+| 存放位置 | flash `0x700000`，1 MiB 分区，`nand read` 长度 `0x100000` |
+| 入口 | `bootweb_standalone(argc, argv)`，遵循 `bootm` 的两参数 standalone ABI |
+| 常驻条件 | 只依赖 U-Boot 已初始化的硬件状态，不重新初始化 DDR/时钟/PHY |
+
+## 2. bootweb 的工作原理
+
+### 2.1 为什么它住在 U-Boot 里
+
+设备变砖时 Linux 已经不可用，唯一还能跑的代码是 U-Boot。bootweb 因此做成 U-Boot 的 standalone 镜像：由 `bootm` 装入 DRAM 执行，用完返回或重启，不改 U-Boot 镜像、不改引导分区。
+
+### 2.2 入口门控：不影响正常启动
+
+- 采样 Reset 键（F7005MV3：gpio0 line4 / pinctrl pin3，mux `0x10e20000[11:9]=11`，数据 `0x10d10014` bit4，低有效）。
+- 采到按键后要求**持续按住 3 秒**才进服务；期间四颗 LAN 灯 250 ms 闪烁提示。
+- 串口带 `serve` 参数（`bootm 0x98000000 serve`）可跳过按键直接进服务。
+- 未进入服务时，入口把 pinmux 和 LED 恢复原值后**立即返回**，`bootcmd` 继续执行。
+
+### 2.3 服务内部：不跑操作系统
+
+bootweb 自带 lwIP、单页 HTTP、校验器、任务状态机。它**复用 U-Boot 已经初始化好的硬件**，而不是自己重新初始化：
+
+| 能力 | 复用方式 |
+| --- | --- |
+| NAND 读/擦/写 | 在 DRAM 里找到 U-Boot 的 `struct mtd_info`，调用它的 `_read_oob` / `_erase` / `_write_oob`，ECC 由控制器生成 |
+| 网卡 | 找到 U-Boot 的 `eth_device`（名字 `eth0`），调用 `init/send/recv`，并在 `recv` 的 RX 钩子槽上挂一次回调 |
+| 串口/计时 | 直接访问 UART 寄存器、`cntfrq_el0/cntvct_el0` |
+| 重启 | PSCI `SYSTEM_RESET` |
+
+这样做的原因：重新初始化 NAND 控制器/DDR/网口风险极高，一旦失败连正常启动都没了。代价是 bootweb 与 U-Boot 的结构布局、函数 ABI 绑定，因此它**只接受已经验证过的 U-Boot 版本**（见 2.5）。
+
+### 2.4 安装模型：固定窗口、整块写入
+
+```
+上传包（HTTP）→ 结构/元数据/指纹校验 → /api/confirm（token + 包 sha256）
+→ 按固定 span 擦除 → 逐页写入（ECC 由 U-Boot 生成）→ 回读比对 → 重启
+```
+
+F7005MV3 的写入窗口是编译期固定的：
+
+| 段 | 偏移范围 | 容量 | 说明 |
+| --- | --- | --- | --- |
+| kernel | `0x800000..0x1700000` | 15 MiB | 内核 payload |
+| dtb | `0x1700000..0x1720000` | 64 KiB | 只擦 1 个块，payload ≤64 KiB |
+| root（UBI） | `0x1800000..0x10000000` | 232 MiB | 整块 UBI 容器，整段擦除 |
+
+**只写这三段**。`u-boot`、`u-boot-env`、`bootflags`、`parameter tags`、`bootweb` 都不在写窗口内。任何越界、回读不一致、坏块处理失败都会中止，不会“写一半报成功”。
+
+### 2.5 安全边界（为什么它“挑剔”）
+
+- 默认构建不挂接厂商 ABI；只有显式编译“写构建”才具备写能力。
+- 每次启动生成随机 token；`/api/confirm` 必须同时给出任务 id 和**整包 sha256**；所有 POST 需要 token。
+- **设备指纹**：读取 flash `0x0..0x20000` 的 SHA256，必须等于编译进 bootweb 的期望值，否则服务不启动。
+- **布局校验**：安装包里的 DTB 必须逐项匹配固定分区表（label/offset/size/read-only/顺序），否则拒收。这是防止把包写到别的布局上的最后一道闸门，**不能为了省事放宽**。
+- 明确不做：U-Boot 自身更新、F7005 的 env 修复、在设备上创建/更新 UBI 卷、安装裸 squashfs。
+
+### 2.6 它接受什么样的包
+
+tar（USTAR，无 PAX/GNU 扩展）+ fwtool 元数据，结构如下：
+
+```
+sysupgrade-zte_f7005mv3/
+├── CONTROL          内容必须逐字为 "BOARD=zte_f7005mv3\n"
+├── kernel           FIT（.itb）或 legacy uImage，≤15 MiB
+├── dtb              独立 DTB，≤64 KiB（用于校验与落盘；FIT 内部也带一份）
+└── rootfs.ubi       整块 UBI 容器（"UBI#" 开头，长度按 128 KiB PEB 对齐）
+```
+
+元数据要求：`metadata_version=1.1`、`version.board=zte_f7005mv3`、`version.target=zte/zx279133`、`supported_devices` 含 `zte,f7005mv3`。
+
+整包 ≤ **24 MiB**（受设备端上传缓冲限制）。
+
+---
+
+## 3. 为什么必须改这三处
+
+| 冲突 | 现状（zte133-openwrt） | bootweb 要求 | 后果 |
+| --- | --- | --- | --- |
+| 布局 | kernel `0x700000`、ubi `0x1700000`、5 个分区 | kernel `0x800000`、ubi `0x1800000`、8 个分区 | DTB 校验失败；且 `0x700000` 正是 bootweb 自身，写入会把它擦掉，刷机中途自杀 |
+| kernel | FIT（`.itb`，DTB 内嵌），无独立 dtb 成员 | FIT 可接受（bootweb 已支持结构校验），但要求独立 dtb 成员 | 缺 dtb 成员会被拒收 |
+| root | 裸 squashfs（Linux 侧 sysupgrade 在设备上 `ubimkvol/ubiupdatevol`） | 已做好的整块 UBI 容器 | 包被拒收；即使写入也无法启动 |
+| env | `bootcmd` 直接读 kernel | 必须先 bootweb 再 kernel | bootweb 不会被调用 |
+
+改造原则只有一条：**让固件去适配 bootweb 的固定布局，而不是让 bootweb 去猜你的布局**。bootweb 是“闭着眼睛按偏移写”的恢复程序，它不解析运行中系统的分区表；如果它去猜，一旦猜错就是砖机。
+
+---
+
+## 4. 具体怎么改
+
+### 4.1 DTS 分区表
+
+文件：`target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7005mv3.dts`
+
+把 `partitions` 下现有 5 个节点替换为下面 8 个。**顺序、label、reg、read-only 都不能改**（bootweb 逐项比较）：
+
+```dts
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* DT 顺序 = /dev/mtdN 编号 */
+			whole-flash@0 {
+				label = "whole flash";
+				reg = <0x00000000 0x10000000>;
+			};
+
+			/* Secure-boot 镜像；永不写入 */
+			u-boot@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x00300000>;
+				read-only;
+			};
+
+			/* U-Boot env；有意覆盖 u-boot 尾部 */
+			partition@280000 {
+				label = "u-boot-env";
+				reg = <0x00280000 0x00020000>;
+				read-only;
+			};
+
+			/* 原 "others"：BootImageNum / DownloadState */
+			partition@300000 {
+				label = "bootflags";
+				reg = <0x00300000 0x00200000>;
+				read-only;
+			};
+
+			partition@500000 {
+				label = "parameter tags";
+				reg = <0x00500000 0x00200000>;
+				read-only;
+			};
+
+			/* bootweb 常驻区，必须留出 1 MiB */
+			partition@700000 {
+				label = "bootweb";
+				reg = <0x00700000 0x00100000>;
+			};
+
+			/* FIT 内核（DTB 内嵌），payload ≤15 MiB */
+			partition@800000 {
+				label = "kernel";
+				reg = <0x00800000 0x01000000>;
+			};
+
+			partition@1800000 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x01800000 0x0e800000>;
+			};
+		};
+```
+
+注意：
+
+- `whole-flash@0` 与 `u-boot@0` 节点名不同但 unit-address 相同，是允许的；同一层不能重名。
+- `whole flash`/`u-boot`、`u-boot-env`/`u-boot` 是有意重叠，与设备实际布局一致。
+- 不要添加 `mtdN` 的 `/aliases`；bootweb 明确拒绝带 mtd 别名的 DTB。
+- `/chosen` 只保留 `stdout-path`，**不要**加 `bootargs`（命令行由 U-Boot env 提供）。
+- `ubi` 从 233 MiB 缩为 232 MiB，把 1 MiB 让给 bootweb，总大小不变。
+
+### 4.2 镜像配方
+
+文件：`target/linux/zte/image/pon-onus.mk`
+
+**(a) 在 `define Device/zte_f7005mv3` 之前加 UBI 生成器**（PEB 128 KiB、page 2 KiB、LEB 126976、rootfs 静态卷 + 预格式化 `rootfs_data` 数据卷）：
+
+> 卷名必须是 **`rootfs_data`**，不要照抄我方树里的 `Plugin`。`Plugin` 是我方通过 `/etc/fstools-shared-overlay` 做的私有重定向；你们的 F7005 没有安装该文件（`CONFIG_PACKAGE_zte-fwslot` 未开），fstools 只认标准的 `rootfs_data`。写错卷名的现象是：系统能启动，但 overlay 挂不上，改配置重启就丢。
+
+```make
+F7005_PEB_SIZE := 131072
+F7005_PAGE_SIZE := 2048
+F7005_LEB_SIZE := 126976
+F7005_ROOTFS_BYTES := 25141248      # 24 MiB 卷
+F7005_ROOTFS_DATA_LEBS := 1614
+
+define f7005_ubinize
+	cp $(IMAGE_ROOTFS) $(1).rootfs.squashfs
+	@sz=$$(stat -c%s $(1).rootfs.squashfs); \
+	 pad=$$(( (4096 - sz % 4096) % 4096 )); \
+	 [ $$pad -eq 0 ] || dd if=/dev/zero bs=1 count=$$pad >> $(1).rootfs.squashfs 2>/dev/null
+	mkdir -p $(1).empty
+	$(STAGING_DIR_HOST)/bin/mkfs.ubifs -r $(1).empty \
+		-m $(F7005_PAGE_SIZE) -e $(F7005_LEB_SIZE) \
+		-c $(F7005_ROOTFS_DATA_LEBS) -o $(1).data.ubifs
+	( \
+		echo '[rootfs]'; \
+		echo 'mode=ubi'; \
+		echo 'vol_id=0'; \
+		echo 'vol_type=static'; \
+		echo 'vol_name=rootfs'; \
+		echo 'vol_size=$(F7005_ROOTFS_BYTES)'; \
+		echo 'image=$(1).rootfs.squashfs'; \
+		echo '[rootfs_data]'; \
+		echo 'mode=ubi'; \
+		echo 'vol_id=1'; \
+		echo 'vol_type=dynamic'; \
+		echo 'vol_name=rootfs_data'; \
+		echo 'image=$(1).data.ubifs'; \
+	) > $(1).ini
+	$(STAGING_DIR_HOST)/bin/ubinize -o $(1) \
+		-p $(F7005_PEB_SIZE) -m $(F7005_PAGE_SIZE) \
+		-s $(F7005_PAGE_SIZE) -O $(F7005_PAGE_SIZE) $(1).ini
+	rm -rf $(1).ini $(1).rootfs.squashfs $(1).data.ubifs $(1).empty
+endef
+
+define Build/f7005-bootweb-root-ubi
+	@test $$(stat -c%s $(IMAGE_ROOTFS)) -le $(F7005_ROOTFS_BYTES) || { \
+		echo "rootfs.squashfs exceeds the 24 MiB rootfs volume" >&2; exit 1; }
+	$(call f7005_ubinize,$$@.root.ubi)
+	@sz=$$(stat -c%s $$@.root.ubi); \
+	 test $$((sz % $(F7005_PEB_SIZE))) -eq 0 || { \
+		echo "rootfs.ubi is not a whole number of PEBs: $$sz bytes" >&2; \
+		rm -f $$@.root.ubi; exit 1; }
+endef
+```
+
+**(b) 设备块新增一个只给 bootweb 的产物**：
+
+```make
+define Device/zte_f7005mv3
+  $(Device/zte-xgpon-onu-nand-ubi)
+  DEVICE_VENDOR := ZTE
+  DEVICE_MODEL := ZXHN F7005MV3
+  DEVICE_DTS := zx279133-zte-f7005mv3
+  KERNEL_SIZE := 16384k
+  SUPPORTED_DEVICES += zte,f7005mv3 zte,zxhn-f7005mv3
+  # sysupgrade.bin 保持原样（root=裸 squashfs，给 Linux 侧 sysupgrade 用）
+  # bootweb.bin 是给 bootweb 的安装包：FIT kernel + 独立 dtb + 整块 rootfs.ubi
+  IMAGES := sysupgrade.bin bootweb.bin
+  IMAGE/bootweb.bin := f7005-bootweb-root-ubi | \
+	sysupgrade-tar rootfs=$$@.root.ubi \
+		dtb=$$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb | append-metadata
+endef
+TARGET_DEVICES += zte_f7005mv3
+```
+
+要点：
+
+- 目录名和 CONTROL 由 `sysupgrade-tar` 自动生成（`BOARD_NAME` 为空 → `DEVICE_NAME=zte_f7005mv3`），元数据由 `append-metadata` 生成，天然满足要求。
+- kernel 成员仍是 FIT，不需要改；bootweb 已支持 FIT 结构校验（`/images` 内联数据 + `/configurations/kernel` 引用），不校验 hash/签名。
+- 前提：构建机能产出 `staging_dir/host/bin/ubinize` 和 `mkfs.ubifs`（启用 UBI 相关选项或 `make tools/mtd-utils`）。
+
+### 4.3 U-Boot 环境变量（二进制不动，只改 env）
+
+在 U-Boot 控制台执行（按实际 MAC 等保留原有变量）：
+
+```
+setenv bootcmd 'nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000'
+setenv bootargs 'console=ttyAMA0,115200n8 root=/dev/ubiblock0_0 rootfstype=squashfs ubi.mtd=ubi ubi.block=0,rootfs ro rootwait'
+saveenv
+```
+
+说明：
+
+- 第一条读的是 **bootweb**；`bootm` 返回后自动落到第二条读 **FIT kernel**。
+- FIT 内部带 DTB，因此 `bootm 0x82000000` 不需要第三个参数；bootweb 写入的独立 dtb 在 kernel 分区尾部，不影响启动。
+- `bootargs` 必须由 env 提供（DTS `/chosen` 不带 bootargs）。
+
+---
+
+## 5. 体积与格式硬限制
+
+| 项 | 上限 | 超限后果 |
+| --- | --- | --- |
+| 整包（bootweb.bin） | 24 MiB | 设备端直接拒绝上传 |
+| kernel 成员 | 15 MiB | 校验失败 |
+| dtb 成员 | 64 KiB | 校验失败 |
+| rootfs.ubi | 232 MiB，且必须 128 KiB 对齐、`UBI#` 开头 | 校验失败 |
+| squashfs | ≤24 MiB 卷大小 | 构建期失败 |
+
+---
+
+## 6. 自检清单（不需要设备也能做）
+
+1. **包结构**
+   ```
+   tar tvf <设备>-bootweb.bin | awk '{print $3, $6}'
+   ```
+   期望：`sysupgrade-zte_f7005mv3/`、`CONTROL`、`kernel`、`dtb`、`rootfs.ubi`。
+2. **CONTROL 逐字**
+   ```
+   tar xOf <包> sysupgrade-zte_f7005mv3/CONTROL | od -c | head
+   ```
+   期望：`BOARD=zte_f7005mv3\n` 之后没有任何多余字节。
+3. **root 是 UBI 且对齐**
+   ```
+   tar xOf <包> sysupgrade-zte_f7005mv3/rootfs.ubi > /tmp/rootfs.ubi
+   xxd -l 4 /tmp/rootfs.ubi                      # 55424923 -> "UBI#"
+   stat -c%s /tmp/rootfs.ubi                     # 必须是 131072 的整数倍
+   ```
+4. **kernel 是 FIT 或 uImage**
+   ```
+   tar xOf <包> sysupgrade-zte_f7005mv3/kernel | xxd -l 8
+   # d0 0d fe ed -> FIT；27 05 19 56 -> legacy uImage
+   ```
+5. **DTB 分区表与本文第 4.1 节一致**
+   ```
+   dtc -I dtb -O dts -o - <dtb 文件> | sed -n '/partitions {/,/};/p'
+   ```
+   逐项核对 8 个 label、offset、size、read-only、顺序。
+6. **体积**：`ls -l <包>` ≤ 24 MiB；kernel ≤15 MiB；dtb ≤64 KiB。
+7. **元数据**：`tail -c 512 <包> | strings | grep -E 'metadata_version|board|target|supported'`，确认 board/target/devices。
+
+## 7. 上板联调顺序
+
+1. 刷入 bootweb（写构建，`--f7005-base` 用本机 `0x0..0x20000` 的 SHA256），回读校验。
+2. 写入第 4.3 节的 env，冷启动验证：不按键时直接进 Linux，按 Reset 3 秒进网页服务。
+3. 浏览器打开 `http://192.168.9.1`，上传 `bootweb.bin`，确认 `success 3/3`。
+4. 断电冷启动，确认：
+   - 进 Linux，`root=/dev/ubiblock0_0`，overlay 可写，配置掉电保留；
+   - 回读 bootweb 分区（0x700000）未变化；
+   - `cat /proc/mtd` 与第 4.1 节一致。
+5. 异常场景：擦除中断电、写 50% 断电、回读失败，确认仍能重新进 bootweb。
+
+## 8. 交付物（给 bootweb 维护方）
+
+- 修改后的 DTS 与 `pon-onus.mk`；
+- 生成的 `*-bootweb.bin`（或至少它的 `tar tvf` 输出与 sha256）；
+- 最终使用的 `bootcmd` / `bootargs` 原文；
+- 设备侧 `cat /proc/mtd`、冷启动串口日志、安装后 `success` 截图/日志。
+
+## 9. 常见拒收原因对照
+
+| 现象/报错 | 原因 | 改法 |
+| --- | --- | --- |
+| `wrong system CONTROL board` | 目录名或 CONTROL 不是 `zte_f7005mv3` | 用本文的 `sysupgrade-tar` 配方重新打包 |
+| `wrong metadata board/target` | 元数据 board/target/devices 不匹配 | 由 `append-metadata` 自动生成，不要手改 |
+| `FDT layout mismatch` | 分区 label/offset/size/顺序不符 | 按 4.1 节对齐，不要只改一部分 |
+| `FDT must describe exactly 8 partitions` | 仍是 5 分区表 | 按 4.1 节替换 |
+| `unexpected mtd alias` | DTS 里有 `mtdN` 别名 | 删除 `/aliases` 中的 mtd 项 |
+| `invalid/truncated uImage size` 或 FIT 被拒 | kernel 既不是合法 uImage 也不是合法 FIT | 确认 magic：`d00dfeed` 为 FIT，需含 `/images` 内联数据和 `/configurations/kernel` 引用 |
+| `rootfs.ubi is not a PEB-aligned UBI image` | root 是裸 squashfs 或未对齐 | 用 4.2 节 `f7005_ubinize` 生成 |
+| `image exceeds fixed partition capacity` | kernel/dtb/root 超限 | 见第 5 节 |
+| 网页打不开 / 服务不起 | 设备指纹不匹配或 Reset 门控未通过 | 用本机首 128 KiB 的 SHA256 重新编译 bootweb；上电 3–4 秒后再按住 Reset 约 4 秒 |
+
+## 10. 术语与地址速查
+
+| 名称 | 值 |
+| --- | --- |
+| bootweb 链接/加载地址 | `0x98000000` |
+| bootweb 分区 | `0x700000`，1 MiB |
+| kernel 分区 / 写窗口 | `0x800000`，16 MiB / payload ≤15 MiB |
+| dtb 写窗口 | `0x1700000..0x1720000` |
+| ubi 分区 / 写窗口 | `0x1800000`，232 MiB |
+| 设备指纹窗口 | flash `0x0..0x20000`（128 KiB）SHA256 |
+| NAND 几何 | page 2048 B、erase block/PEB 128 KiB、OOB 128 B |
+| 服务地址 | `192.168.9.1:80`，主机 `192.168.9.2/24` |
+| 关键接口 | `GET /api/state`、`POST /api/upload`、`POST /api/confirm`、`POST /api/reboot` |

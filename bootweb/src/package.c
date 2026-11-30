@@ -1,0 +1,186 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "internal.h"
+/* Package directory is "sysupgrade-<board id>"; the board id differs between
+ * the D840N build and the F7005 layout, so it is composed at run time. */
+static void dirname(char out[64],const char *board) {
+    const char *s="sysupgrade-";size_t i=0;
+    while(*s&&i<63)out[i++]=*s++;
+    while(*board&&i<63)out[i++]=*board++;
+    out[i]=0;
+}
+struct member {size_t off,len;};
+static int all_zero(const uint8_t *p,size_t n) {while(n--)if(*p++)return 0;return 1;}
+static size_t length(const char *p) {size_t n=0;while(p[n])n++;return n;}
+static int text(const uint8_t *p,size_t n,const char *s) {return n==length(s)&&bw_equal(p,s,n);}
+static int octal(const uint8_t *p,size_t n,size_t *out) {
+    size_t i=0,v=0;int digits=0,ended=0;
+    for(;i<n;i++) {
+        if(p[i]==' '||p[i]==0) {if(digits)ended=1;continue;}
+        if(ended||p[i]<'0'||p[i]>'7'||v>(SIZE_MAX-7)/8)return -1;
+        v=v*8+(p[i]-'0');digits=1;
+    }
+    if(!digits)return -1;*out=v;return 0;
+}
+/* "dir/leaf" without building a string: dir is the layout's package directory
+ * (sysupgrade-<board>), leaf one of CONTROL/kernel/dtb/<root_name>. */
+static int joined(const uint8_t *p,size_t n,const char *dir,const char *leaf) {
+    size_t d=length(dir),l=length(leaf);
+    return n==d+1+l&&bw_equal(p,dir,d)&&p[d]=='/'&&bw_equal(p+d+1,leaf,l);
+}
+static int is_dir(const uint8_t *p,size_t n,const char *dir) {
+    size_t d=length(dir);
+    return (n==d&&bw_equal(p,dir,d))||(n==d+1&&bw_equal(p,dir,d)&&p[d]=='/');
+}
+static int tar(const uint8_t *p,size_t n,int system,const char *dir,const char *rootname,
+               struct member m[4],char *error) {
+    static const char *boot[3]={"CONTROL","uboot.bin","sha256sums"};
+    size_t pos=0;unsigned seen=0,seen_dir=0;const unsigned count=system?4:3;
+    while(pos<=n && n-pos>=512) {
+        const uint8_t *h=p+pos;size_t sum=0,saved,size,i,namelen;unsigned j;
+        if(all_zero(h,512)) {
+            if(n-pos<1024||!all_zero(h,n-pos))return bw_fail(error,"truncated/concatenated tar end");
+            /* D5 kernel+dtb-only packages may omit root; CONTROL/kernel/dtb
+             * are always mandatory. */
+            if(system ? ((seen&7u)!=7u) : (seen!=((1u<<count)-1)))
+                return bw_fail(error,"missing archive member");
+            return 0;
+        }
+        for(i=0;i<512;i++)sum+=i>=148&&i<156?' ':h[i];
+        if(octal(h+148,8,&saved)||saved!=sum)return bw_fail(error,"tar header checksum mismatch");
+        if(!bw_equal(h+257,"ustar",5)||!(h[262]==0||h[262]==' ')||!all_zero(h+345,155)||!all_zero(h+157,100))
+            return bw_fail(error,"unsupported tar format/prefix/link (no PAX/GNU extensions)");
+        for(namelen=0;namelen<100&&h[namelen];namelen++){}
+        if(namelen==100||!all_zero(h+namelen,100-namelen)||octal(h+124,12,&size))
+            return bw_fail(error,"invalid tar name/size");
+        pos+=512;if(size>n-pos)return bw_fail(error,"truncated archive payload");
+        if(system && is_dir(h,namelen,dir)) {
+            if(seen_dir++||h[156]!='5'||size)return bw_fail(error,"duplicate/invalid archive directory");
+        } else {
+            if(system) {
+                /* Upstream sysupgrade-tar.sh names the root member "root";
+                 * bench/release packages use rootfs.ubi. Accept both so the
+                 * stock sysupgrade.bin can be uploaded without repacking. */
+                if(joined(h,namelen,dir,"CONTROL"))j=0;
+                else if(joined(h,namelen,dir,"kernel"))j=1;
+                else if(joined(h,namelen,dir,"dtb"))j=2;
+                else if(joined(h,namelen,dir,rootname)||
+                        joined(h,namelen,dir,"root"))j=3;
+                else j=count;
+            } else for(j=0;j<count;j++)if(text(h,namelen,boot[j]))break;
+            if(j==count)return bw_fail(error,"unexpected archive member/path");
+            if(h[156]!='0'&&h[156]!=0)return bw_fail(error,"archive member is not a regular file");
+            if(seen&(1u<<j))return bw_fail(error,"duplicate archive member");
+            if(!size)return bw_fail(error,"empty archive member");
+            if(j==0&&size>4096)return bw_fail(error,"CONTROL exceeds 4096 bytes");
+            if(!system&&j==2&&size>512)return bw_fail(error,"sha256sums exceeds limit");
+            seen|=1u<<j;m[j].off=pos;m[j].len=size;
+        }
+        if(size>SIZE_MAX-511)return bw_fail(error,"archive size overflow");
+        i=(size+511)&~(size_t)511;
+        if(i>n-pos||!all_zero(p+pos+size,i-size))return bw_fail(error,"truncated/nonzero tar padding");
+        pos+=i;
+    }
+    return bw_fail(error,"tar has no complete end marker");
+}
+static int fwtool(const uint8_t *p,size_t n,uint32_t layout,size_t *end,char *error) {
+    unsigned chunks=0;
+    while(n>=16 && ++chunks<=4) {
+        const uint8_t *h=p+n-16;uint32_t size=bw_be32(h+12);size_t start;
+        if(bw_be32(h)!=0x46577830||size<16||size>n||!all_zero(h+9,3))return bw_fail(error,"missing/invalid fwtool trailer");
+        if((bw_crc32(p,n-16)^0xffffffffu)!=bw_be32(h+4))return bw_fail(error,"fwtool CRC mismatch");
+        start=n-size;
+        if(h[8]==1) {
+            if(size<24||!all_zero(p+start,8)||bw_json_metadata(p+start+8,size-24,layout,error))return bw_fail(error,error[0]?error:"invalid fwtool metadata header");
+            *end=start;return 0;
+        }
+        if(h[8]!=0||size>65536)return bw_fail(error,"unsupported fwtool signature chunk");
+        /* A signature chunk's CRC is checked, NOT its authenticity. */
+        n=start;
+    }
+    return bw_fail(error,"missing fwtool metadata");
+}
+static int kernel(const uint8_t *p,size_t n,char *error) {
+    uint8_t head[64];
+    /* FIT (.itb) is a container, not a 64-byte-headed image: dispatch on the
+     * FDT magic before the legacy checks. The D840N/F7005 production format
+     * stays legacy uImage and is validated exactly as before. */
+    if(n>=4&&bw_be32(p)==0xd00dfeed)return bw_fit_check(p,n,error);
+    if(n<82||bw_be32(p)!=0x27051956||bw_be32(p+12)!=n-64)return bw_fail(error,"invalid/truncated uImage size");
+    if(bw_be32(p+16)!=0x80200000||bw_be32(p+20)!=0x80200000||!bw_equal(p+28,(uint8_t[]){5,22,2,1},4))
+        return bw_fail(error,"wrong uImage load/entry/type");
+    bw_copy(head,p,64);bw_zero(head+4,4);
+    if(bw_crc32(head,64)!=bw_be32(p+4))return bw_fail(error,"uImage header CRC mismatch");
+    if(bw_crc32(p+64,n-64)!=bw_be32(p+24))return bw_fail(error,"uImage data CRC mismatch");
+    if(!bw_equal(p+64,(uint8_t[]){0x1f,0x8b,8},3)||(p[67]&0xe0))return bw_fail(error,"invalid gzip kernel header");
+    return 0;
+}
+static void span(struct bw_span *s,const uint8_t *p,struct member m,const char *name,uint32_t off,uint32_t cap) {
+    bw_zero(s,sizeof(*s));s->data_offset=m.off;s->length=m.len;s->offset=off;s->capacity=cap;
+    bw_copy(s->name,name,length(name)+1);bw_sha256(p+m.off,m.len,s->sha256);
+}
+int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct bw_result *out,char error[BW_ERROR_SIZE]) {
+    const uint8_t *p=v;struct member m[4];struct bw_result r;size_t end=n;int system;
+    const struct bw_layout_info *li;char dir[64],control[40];
+    if(error)error[0]=0;
+    if(!p||!out||!error)return -1;
+    bw_zero(out,sizeof(*out));bw_zero(m,sizeof(m));bw_zero(&r,sizeof(r));
+    li=bw_layout_info(layout);
+    if(!li)return bw_fail(error,"unsupported partition layout id");
+    if(!base||!bw_hex64(base)||!li->base_sha256[0]||!bw_string(base,li->base_sha256))
+        return bw_fail(error,"unknown/unadapted installed U-Boot code base");
+    if(n<1536||n>BW_MAX_UPLOAD)return bw_fail(error,"upload length outside fixed limits");
+    dirname(dir,li->board);
+    system=bw_equal(p,dir,length(dir));
+    if(system&&fwtool(p,n,layout,&end,error))return -1;
+    if(tar(p,end,system,dir,li->root_name,m,error))return -1;
+    r.kind=BW_SYSTEM;r.layout=layout;r.package_bytes=n;
+    /* Neither remaining table accepts a U-Boot payload: D840N V13 keeps the
+     * env in the boot partition and F7005 is covered by secure boot. */
+    if(!system)return bw_fail(error,"U-Boot updates are not supported");
+    if(system) {
+        size_t at=0;const char *pre="BOARD=",*b=li->board;
+        while(*pre)control[at++]=*pre++;while(*b)control[at++]=*b++;control[at++]='\n';control[at]=0;
+        if(!text(p+m[0].off,m[0].len,control))return bw_fail(error,"wrong system CONTROL board");
+        if(layout==BW_LAYOUT_F7005) {
+            if(m[1].len>0xf00000||m[2].len>0x10000||m[3].len>li->root_capacity)
+                return bw_fail(error,"image exceeds fixed partition capacity");
+            /* A UBI image is relocated as a whole stream: every PEB must be
+             * complete and the EC header must be the first thing written. */
+            if(m[3].len<BW_ERASE_SIZE||(m[3].len&(BW_ERASE_SIZE-1u))||
+               bw_be32(p+m[3].off)!=0x55424923u)
+                return bw_fail(error,"rootfs.ubi is not a PEB-aligned UBI image");
+        } else {
+            if(m[1].len>BW_KERNEL_D840N_CAPACITY||m[2].len>0x100000||
+               m[3].len>li->root_capacity)
+                return bw_fail(error,"image exceeds fixed partition capacity");
+            /* Same whole-stream relocation rule as F7005: the writer skips
+             * bad blocks and the UBI VID headers carry LEB numbers, so the
+             * image may only shift as complete PEBs. The root member is the
+             * whole rootfs.ubi container; writing it erases the full 236 MiB
+             * span (factory-reset semantics) and preinit recreates
+             * rootfs_data on the next boot. */
+            if(m[3].len<BW_ERASE_SIZE||(m[3].len&(BW_ERASE_SIZE-1u))||
+               bw_be32(p+m[3].off)!=0x55424923u)
+                return bw_fail(error,"rootfs.ubi is not a PEB-aligned UBI image");
+        }
+        if(kernel(p+m[1].off,m[1].len,error)||bw_fdt_layout(p+m[2].off,m[2].len,layout,error))return -1;
+        if(layout==BW_LAYOUT_F7005) {
+            span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
+            /* One full erase block: the writer always erases whole blocks, and
+             * 0x1700000..0x1720000 stays inside the kernel partition tail. The
+             * payload itself is still capped at 0x10000 (bootcmd reads only
+             * that much). */
+            span(&r.writes[1],p,m[2],"dtb",0x1700000u,0x20000u);
+            span(&r.writes[2],p,m[1],"kernel",0x800000u,0xf00000u);r.count=3;
+        } else {
+            /* D840N V13 table: kernel 16 MiB @0x300000, dtb 1 MiB @0x1300000,
+             * root (rootfs.ubi container) 236 MiB @0x1400000. D840N's dtb is
+             * a full 1 MiB partition (unlike F7005's kernel-tail slot), so
+             * the dtb span capacity is the whole partition. */
+            span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
+            span(&r.writes[1],p,m[2],"dtb",0x1300000u,0x100000u);
+            span(&r.writes[2],p,m[1],"kernel",0x300000u,BW_KERNEL_D840N_CAPACITY);r.count=3;
+        }
+    }
+    bw_sha256(p,n,r.package_sha256);bw_copy(out,&r,sizeof(r));return 0;
+}
