@@ -87,11 +87,14 @@ def root(length=12):
 
 
 def fdt_f7005(*, board="zte,f7005mv3", bootargs=None, changes=None,
-              readonly=True, mtd_alias=None, duplicate_whole=False, labels=None):
-    """Rebuilt F7005 DTB: 8 children (whole flash + 7), no mtd aliases and no
-    /chosen bootargs; the U-Boot environment supplies the cmdline."""
+              readonly=True, mtd_alias=None, labels=None, whole=True):
+    """Rebuilt F7005 DTB: the five real partitions plus an optional leading
+    "whole flash" view, no mtd aliases and no /chosen bootargs; the U-Boot
+    environment supplies the cmdline."""
     parts = []
     for index, (label, off, size, ro) in enumerate(F7005_PARTS):
+        if label == "whole flash" and not whole:
+            continue
         off, size = (changes or {}).get(label, (off, size))
         label = (labels or {}).get(label, label)
         props = {"label": label.encode() + b"\0", "reg": struct.pack(">II", off, size)}
@@ -100,9 +103,6 @@ def fdt_f7005(*, board="zte,f7005mv3", bootargs=None, changes=None,
         # whole flash and u-boot share 0x0, so the node names need a unique prefix
         # (the real DTS uses whole-flash@0 / u-boot@0 as well).
         parts.append(("partition%d@" % index + format(off, "x"), props))
-    if duplicate_whole:
-        parts.append(("partition@1", {"label": b"whole flash\0",
-                                      "reg": struct.pack(">II", 0, 0x10000000)}))
     strings = bytearray()
     offsets = {}
 

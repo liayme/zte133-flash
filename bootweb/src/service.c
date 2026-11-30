@@ -68,6 +68,9 @@ static void state(struct server *s,int fd,int code) {
     append(&o,"\",\"token\":\"");append(&o,s->task.token);append(&o,"\",\"state\":\"");append(&o,states[s->task.state]);
     append(&o,"\",\"id\":\"");number(&o,s->task.id);append(&o,"\",\"error\":\"");append(&o,s->task.error);
     append(&o,"\",\"phase\":\"");append(&o,s->phase);append(&o,"\",\"done\":");number(&o,s->done);append(&o,",\"total\":");number(&o,s->total);
+    append(&o,",\"upload_capacity\":");number(&o,(uint32_t)s->p->upload_capacity);
+    /* The generated UBI roughly doubles the squashfs root footprint. */
+    append(&o,",\"max_squashfs_package\":");number(&o,(uint32_t)(s->p->upload_capacity/2));
     append(&o,",\"can_confirm\":");append(&o,enabled(s)?"true":"false");
     append(&o,",\"can_reboot\":");append(&o,s->task.state==BW_QUEUED||s->task.state==BW_WRITING||
         !s->p->reboot||(s->p->nand.capabilities&BW_REQUIRED)!=BW_REQUIRED?"false":"true");

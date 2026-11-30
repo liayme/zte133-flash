@@ -453,6 +453,13 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.assertEqual(result.count, 2)
         self.assertEqual(result.writes[0].name.decode(), "rootfs.ubi")
 
+    def test_accepts_table_without_whole_flash(self):
+        parts = sys_parts_f7005()
+        parts["dtb"] = fdt_f7005(whole=False)
+        result = self.core.validate(system(parts, prefix=F7005_PREFIX), layout="f7005")
+        self.assertEqual(result.count, 2)
+        self.assertEqual(result.writes[1].name.decode(), "kernel")
+
     def test_accepts_fit_kernel_container(self):
         parts = sys_parts_f7005()
         parts["kernel"] = fit()
@@ -477,8 +484,6 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.reject(self.package({"dtb": fdt_f7005(mtd_alias="mtd0")}), "unexpected mtd alias")
         self.reject(self.package({"dtb": fdt_f7005(bootargs="root=/dev/ubiblock0_0")}),
                     "must not carry bootargs")
-        self.reject(self.package({"dtb": fdt_f7005(duplicate_whole=True)}),
-                    "whole flash + 5 partitions")
         self.reject(self.package({"dtb": fdt_f7005(labels={"others": "misc"})}),
                     "FDT partition order/label changed")
 
@@ -954,7 +959,8 @@ class SourceTests(unittest.TestCase):
         code = "\n".join(line for line in source.splitlines()
                          if not line.lstrip().startswith(("*", "/*", "//")))
         self.assertNotIn("run_command", code)  # the only mention is the warning comment
-        # Approved item 2: upload buffer must hold a whole 24 MiB factory image.
+        # The F7005 buffer also holds the generated UBI; D840N keeps 24 MiB.
+        self.assertIn("BW_UPLOAD_BYTES (120u * 1024u * 1024u)", source)
         self.assertIn("BW_UPLOAD_BYTES (24u * 1024u * 1024u)", source)
         self.assertIn("D4 per-boot random token", source)
         self.assertIn("p->upload_capacity = sizeof(bw_upload);", source)

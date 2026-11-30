@@ -116,7 +116,13 @@
 #define BW_ETH_DEV_MAC   0x14u
 
 #define BW_MAX_FRAME 1536u
+/* The F7005 window starts at 0x93000000, so it can hold the package plus the
+ * generated UBI. D840N keeps its measured 24 MiB buffer. */
+#ifdef BW_PLATFORM_F7005
+#define BW_UPLOAD_BYTES (120u * 1024u * 1024u)
+#else
 #define BW_UPLOAD_BYTES (24u * 1024u * 1024u)
+#endif
 
 struct bw_ub_eth_dev {
     char name[16];                                    /* 0x00 */

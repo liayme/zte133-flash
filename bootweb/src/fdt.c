@@ -136,23 +136,23 @@ static int ubi_bootargs(const uint8_t *p,size_t n) {
     }
     return roots==1&&types==1&&attach==1;
 }
-/* Layout 4 (F7005MV3) differs structurally from the D840N tables: a
- * "whole flash" child comes first, there are no mtdN aliases (DT order is the
- * /dev/mtdN numbering) and /chosen carries no bootargs because
- * CONFIG_CMDLINE_FROM_BOOTLOADER makes the U-Boot environment authoritative. */
+/* Layout 4 (F7005MV3) differs structurally from the D840N tables: there are no
+ * mtdN aliases (DT order is the /dev/mtdN numbering) and /chosen carries no
+ * bootargs because CONFIG_CMDLINE_FROM_BOOTLOADER makes the U-Boot environment
+ * authoritative. The optional leading "whole flash" view is ignored: it is not
+ * a real partition and bootweb never writes it. */
 static int no_mtd_alias(void *v,const char *path,const char *name,const uint8_t *p,size_t n) {
     unsigned *count=v;(void)p;(void)n;
     if(!name||!bw_string(path,"/aliases")||slen(name)<3||!bw_equal(name,"mtd",3))return 0;
     ++*count;return -1;
 }
 static int f7005(struct tree *t,char *error) {
-    static const char *names[6]={"whole flash","u-boot","others","parameter tags",
-                                 "kernel","ubi"};
-    static const uint32_t offs[6]={0,0,0x300000,0x500000,0x700000,0x1700000};
-    static const uint32_t sizes[6]={0x10000000,0x300000,0x200000,0x200000,
-                                    0x1000000,0xe900000};
-    static const unsigned readonly[6]={0,1,1,1,0,0};
-    struct discovery d;struct query q;char ancestor[384];size_t len;unsigned i,mtd=0;
+    static const char *names[5]={"u-boot","others","parameter tags","kernel","ubi"};
+    static const uint32_t offs[5]={0,0x300000,0x500000,0x700000,0x1700000};
+    static const uint32_t sizes[5]={0x300000,0x200000,0x200000,0x1000000,0xe900000};
+    static const unsigned readonly[5]={1,1,1,0,0};
+    const char *parts[5];
+    struct discovery d;struct query q;char ancestor[384];size_t len;unsigned i,mtd=0,real=0;
     bw_zero(&d,sizeof(d));
     if(walk(t,discover,&d)||d.parents!=1||walk(t,children,&d))
         return bw_fail(error,"invalid/ambiguous FDT partition tree");
@@ -163,7 +163,7 @@ static int f7005(struct tree *t,char *error) {
     if(get(t,d.parent,"#address-cells",&q)||!q.found||q.size!=4||bw_be32(q.value)!=1||
        get(t,d.parent,"#size-cells",&q)||!q.found||q.size!=4||bw_be32(q.value)!=1)
         return bw_fail(error,"unsupported FDT partition cells");
-    if(d.count!=6)return bw_fail(error,"FDT must describe whole flash + 5 partitions");
+    if(d.count<5||d.count>6)return bw_fail(error,"FDT must describe 5 partitions");
     if(!enabled(t,d.parent,&q)||walk(t,no_mtd_alias,&mtd))
         return bw_fail(error,"disabled FDT table / unexpected mtd alias");
     bw_copy(ancestor,d.parent,slen(d.parent)+1);
@@ -173,15 +173,23 @@ static int f7005(struct tree *t,char *error) {
         while(len&&ancestor[len-1]!='/')len--;
         ancestor[len?len-1:0]=0;
     }
-    for(i=0;i<6;i++) {
-        if(get(t,d.children[i],"label",&q)||!q.found||q.size!=slen(names[i])+1||
+    for(i=0;i<d.count;i++) {
+        if(get(t,d.children[i],"label",&q)||!q.found)
+            return bw_fail(error,"FDT partition label missing");
+        if(q.size==12&&bw_equal(q.value,"whole flash",12))continue;
+        if(real==5)return bw_fail(error,"FDT describes more than 5 partitions");
+        parts[real++]=d.children[i];
+    }
+    if(real!=5)return bw_fail(error,"FDT must describe 5 partitions");
+    for(i=0;i<5;i++) {
+        if(get(t,parts[i],"label",&q)||!q.found||q.size!=slen(names[i])+1||
            !bw_equal(q.value,names[i],q.size))
             return bw_fail(error,"FDT partition order/label changed");
-        if(get(t,d.children[i],"reg",&q)||!q.found||q.size!=8||
+        if(get(t,parts[i],"reg",&q)||!q.found||q.size!=8||
            bw_be32(q.value)!=offs[i]||bw_be32(q.value+4)!=sizes[i])
             return bw_fail(error,"FDT layout mismatch (u-boot/others/tags/kernel/ubi)");
-        if(!enabled(t,d.children[i],&q))return bw_fail(error,"disabled FDT partition");
-        if(readonly[i]&&(get(t,d.children[i],"read-only",&q)||!q.found||q.size))
+        if(!enabled(t,parts[i],&q))return bw_fail(error,"disabled FDT partition");
+        if(readonly[i]&&(get(t,parts[i],"read-only",&q)||!q.found||q.size))
             return bw_fail(error,"FDT omits protected read-only partition");
     }
     return 0;

@@ -134,14 +134,20 @@ def main():
             attach = [str(ROOT / "adapter/vendor_unverified.c")]
             name = "bootweb-unadapted"
         elf = build / (name + ".elf")
+        ld = ROOT / "adapter/standalone.ld"
+        if args.f7005 or args.f7005_base:
+            ld = build / "standalone-f7005.ld"
+            ld.write_text(
+                (ROOT / "adapter/standalone.ld").read_text(encoding="utf-8")
+                .replace("0x98000000", "0x93000000"), encoding="utf-8")
+        link = ["-Wl,-T," + str(ld), "-Wl,-e,bootweb_standalone"]
         subprocess.run([str(zig), "cc", *flags, "-target", "aarch64-freestanding-none",
                         "-ffreestanding", "-ffixed-x18", "-fno-stack-protector", "-mno-outline-atomics", "-nostdlib",
                         "-I" + str(ROOT / "adapter/lwip"), "-I" + str(lwip / "include"),
                         *map(str, net_sources),
                         *map(str, SOURCES), str(ROOT / "src/service.c"),
                         *attach, str(ROOT / "adapter/entry.c"),
-                        "-Wl,-T," + str(ROOT / "adapter/standalone.ld"),
-                        "-Wl,-e,bootweb_standalone", "-o", str(elf)], check=True)
+                        *link, "-o", str(elf)], check=True)
         subprocess.run([str(zig), "objcopy", "--output-target", "binary", str(elf),
                         str(build / (name + ".bin"))], check=True)
     if args.vendor_write:

@@ -85,7 +85,7 @@ mtd list
 
 ## 第四章 步骤二：修改并保存 U-Boot 环境变量
 
-ImmortalWrt 内核已强制启用 `CONFIG_CMDLINE_FORCE=y` 且关闭了 `CONFIG_MTD_CMDLINE_PARTS`，开机时会自动以固件内置 DTB 识别 6 节点（whole flash + 5 分区）固定分区并自动挂载 `ubi0:rootfs`。因此原厂环境中的 `mtdids=nand0=spi-nand0`、`fdt_high=84000000` 与 `bootargs` 均保持原样无需改动，只需更新 `mtdparts` 与 `bootcmd` 两条环境变量。
+ImmortalWrt 内核已强制启用 `CONFIG_CMDLINE_FORCE=y` 且关闭了 `CONFIG_MTD_CMDLINE_PARTS`，开机时会自动以固件内置 DTB 识别 5 个实际分区（`whole flash` 视图可有可无）并自动挂载 `ubi0:rootfs`。因此原厂环境中的 `mtdids=nand0=spi-nand0`、`fdt_high=84000000` 与 `bootargs` 均保持原样无需改动，只需更新 `mtdparts` 与 `bootcmd` 两条环境变量。
 
 > 说明：`CONFIG_CMDLINE_FORCE=y` 下 env 的 `bootargs` 会被内核忽略；根文件系统由 `patches-7.3/265-mtd-ubi-auto-rootfs-ubiblock.patch` 在 `rootfs` 卷 attach 时自动设为 ubiblock。bootweb 文档已按此修正，无需额外设置 bootargs。
 
@@ -246,7 +246,7 @@ zte-ponctl status
 
 ### ▎ A.1 前提
 
-- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 129,256 B，整文件 CRC32 `0xF6E3C0D5`，写入后回读一致；
+- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 130,888 B（`0x1FF48`），整文件 CRC32 `0x831A0CD6`，写入后回读一致；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
 - 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 
@@ -256,7 +256,7 @@ zte-ponctl status
 - 或 U-Boot 下执行：
 
 ```text
-nand read 0x98000000 0x4c0000 0x40000; bootm 0x98000000 serve
+nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000 serve
 ```
 
 > 每次 `serve` 前必须重新 `nand read`。先执行普通 `bootm` 会改写 RAM 中的镜像，再带 `serve` 会报 `Wrong Image Format`。
@@ -293,18 +293,20 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 - 旧布局 `/proc/mtd` 为 8 节点（mtd5=bootweb、mtd6=kernel、mtd7=ubi）；新布局为 5 分区（mtd2=others、mtd4=kernel、mtd5=ubi）；
 - 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局实测 rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB；
-- 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x98000000 0x4c0000 0x40000; bootm 0x98000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000`。
+- 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000`。
+- bootweb 移到 `0x93000000`、上传缓冲扩为 120 MiB 后，`/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`；镜像 130,888 B / CRC32 `0x831A0CD6` 写入 `0x4C0000` 并回读一致，设备内 sha256 `20fd2c22…e2f3e91`；旧 1.4.0 包（36,229,421 B，5 节点 DTB）可通过上传校验：`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`（仅验证，未确认写入）。注意其 DTB 没有 `whole flash`，刷入后 `/proc/mtd` 只有 5 行，`mtdrw` 依赖的 `/dev/mtd0` 绝对偏移方式会失效。
 
 ### ▎ A.6 本次遇到的问题
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| `nand erase.part` 报不支持 | 该 U-Boot 未编入 mtdparts 支持；改用裸偏移 `nand erase 0x4c0000 0x40000` + `nand write 0x98000000 0x4c0000 <长度>` |
+| `nand erase.part` 报不支持 | 该 U-Boot 未编入 mtdparts 支持；改用裸偏移 `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 <长度>` |
 | `bootm ... serve` 报 Wrong Image Format | 之前执行过普通 `bootm`，RAM 镜像被改写；重新 `nand read` 后再执行 |
 | 上传报 `fwtool CRC mismatch` | bootweb 使用无最终取反的 CRC；用 OpenWrt `fwtool -I <meta.json> <tar>` 追加，不要手工算 zlib |
 | 上传报 `missing/duplicate supported device identifiers` | `append-metadata` 生成了重复设备；现版本已容忍完全相同的重复项，无需手工去重 |
 | 上传报 `missing archive member`（缺 `dtb`） | 标准 `sysupgrade.bin` 无 dtb 成员；现版本从 FIT 内嵌 `flat_dt` 提取 |
 | bootweb 显示 `env needs_repair` | 本次未影响启动；bootcmd 已生效，待后续核对 env 读取口径 |
+| `printenv` 中 `bootweb` 仍指向 `0x98000000` | D840N 旧变量，`bootcmd` 不使用；建议改为 `bwsvc` 同值或删除，避免手工 `run bootweb` 误启动 |
 
 ## 第八章 常见问题排查与救砖恢复
 

@@ -35,9 +35,9 @@ ENV_SIZE = 0x20000
 DATA_SIZE = ENV_SIZE - 4
 
 DEFAULT_BOOTCMD = (
-    "nand read 0x98000000 0x700000 0x100000; "
-    "bootm 0x98000000; "
-    "nand read 0x82000000 0x800000 0xf00000; "
+    "nand read 0x93000000 0x4c0000 0x40000; "
+    "bootm 0x93000000; "
+    "nand read 0x82000000 0x700000 0x1000000; "
     "bootm 0x82000000"
 )
 

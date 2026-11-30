@@ -25,8 +25,8 @@ bootweb 是运行在 **U-Boot 阶段**的裸机刷机/恢复程序，不是 Linu
 上电
  → BootROM（校验 0x0..0x280000）
  → 原厂 U-Boot（二进制不动）
- → bootcmd 第一条：nand read 0x98000000 0x4C0000 0x40000
- → bootm 0x98000000
+ → bootcmd 第一条：nand read 0x93000000 0x4C0000 0x40000
+ → bootm 0x93000000
       ├─ Reset 键按住 3 秒（或带 serve 参数）→ 进入网页刷机服务
       └─ 未按/未按满 → 立即返回，U-Boot 继续读 kernel 正常启动（对正常启动零影响）
  → 服务结束/重启 → 回到 U-Boot → 读 kernel → bootm
@@ -37,7 +37,7 @@ bootweb 镜像本身：
 | 项 | 值 |
 | --- | --- |
 | 形态 | legacy uImage（os=U-Boot 0x11、arch=ARM64 0x16、type=standalone 1） |
-| 链接/加载地址 | `0x98000000`（实测可用 DRAM 窗口内） |
+| 链接/加载地址 | `0x93000000`（实测可用 DRAM 窗口内） |
 | 存放位置 | flash `0x4C0000`，others 尾部 256 KiB，`nand read` 长度 `0x40000` |
 | 入口 | `bootweb_standalone(argc, argv)`，遵循 `bootm` 的两参数 standalone ABI |
 | 常驻条件 | 只依赖 U-Boot 已初始化的硬件状态，不重新初始化 DDR/时钟/PHY |
@@ -52,7 +52,7 @@ bootweb 镜像本身：
 
 - 采样 Reset 键（F7005MV3：gpio0 line4 / pinctrl pin3，mux `0x10e20000[11:9]=11`，数据 `0x10d10014` bit4，低有效）。
 - 采到按键后要求**持续按住 3 秒**才进服务；期间四颗 LAN 灯 250 ms 闪烁提示。
-- 串口带 `serve` 参数（`bootm 0x98000000 serve`）可跳过按键直接进服务。
+- 串口带 `serve` 参数（`bootm 0x93000000 serve`）可跳过按键直接进服务。
 - 未进入服务时，入口把 pinmux 和 LED 恢复原值后**立即返回**，`bootcmd` 继续执行。
 
 ### 2.3 服务内部：不跑操作系统
@@ -106,7 +106,7 @@ sysupgrade-zte_f7005mv3/
 
 元数据要求：`metadata_version=1.1`、`version.board=zte_f7005mv3`、`version.target=zte/zx279133`、`supported_devices` 含 `zte,f7005mv3`；完全相同的重复项会被容忍。若 `kernel` 是 legacy uImage 而非 FIT，则必须提供独立的 `dtb` 成员。
 
-整包 ≤ **24 MiB**（受设备端上传缓冲限制）。
+整包 ≤ **120 MiB**（设备端上传缓冲）；squashfs 根还要在缓冲尾部生成 UBI，实际安全上限约 **60 MB**。
 
 ---
 
@@ -119,7 +119,7 @@ sysupgrade-zte_f7005mv3/
 | root | 裸 squashfs | 设备端现场生成 UBI；预构建 UBI 原样写入 | 无冲突 |
 | env | `bootcmd` 直接读 kernel | 必须先 bootweb 再 kernel | 需改 `bootcmd` |
 
-bootweb 仍然“闭着眼睛按偏移写”，布局校验逐项比对 label/offset/size/read-only/顺序；只是表现在是 5 分区：`whole flash + u-boot + others + parameter tags + kernel + ubi`（whole flash 是供绝对偏移访问的整片视图，可读写，不单独计数）。
+bootweb 仍然“闭着眼睛按偏移写”，布局校验逐项比对 5 个实际分区的 label/offset/size/read-only/顺序：`u-boot + others + parameter tags + kernel + ubi`。`whole flash` 是供绝对偏移访问的整片视图，可读写；它可有可无，bootweb 会忽略，不参与写入。
 
 ---
 
@@ -274,7 +274,7 @@ TARGET_DEVICES += zte_f7005mv3
 在 U-Boot 控制台执行（按实际 MAC 等保留原有变量）：
 
 ```
-setenv bootcmd 'nand read 0x98000000 0x4c0000 0x40000; bootm 0x98000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000'
+setenv bootcmd 'nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000'
 saveenv
 ```
 
@@ -292,7 +292,7 @@ saveenv
 
 | 项 | 上限 | 超限后果 |
 | --- | --- | --- |
-| 整包（bootweb.bin） | 24 MiB | 设备端直接拒绝上传 |
+| 整包（bootweb.bin） | 120 MiB 缓冲；squashfs 约 60 MB | 超出缓冲或包+UBI 放不下时拒绝上传 |
 | kernel 成员 | 16 MiB | 校验失败 |
 | root | 裸 squashfs（标准 `sysupgrade.bin`，设备端生成 UBI）或预构建 `rootfs.ubi`（233 MiB 内、128 KiB 对齐、`UBI#` 开头） | 校验失败 |
 | bootweb 镜像 | 256 KiB（others 尾部） | U-Boot 读取/启动失败 |
@@ -328,7 +328,7 @@ saveenv
    dtc -I dtb -O dts -o - <dtb 文件> | sed -n '/partitions {/,/};/p'
    ```
    逐项核对 8 个 label、offset、size、read-only、顺序。
-6. **体积**：`ls -l <包>` ≤ 24 MiB；kernel ≤16 MiB；dtb 仅需通过布局校验（不再受槽位大小限制）。
+6. **体积**：`ls -l <包>` ≤ 120 MiB（squashfs 根约 ≤60 MB，需给生成的 UBI 留空间）；kernel ≤16 MiB；dtb 仅需通过布局校验（不再受槽位大小限制）。
 7. **元数据**：`tail -c 512 <包> | strings | grep -E 'metadata_version|board|target|supported'`，确认 board/target/devices。
 
 ## 7. 上板联调顺序
@@ -356,7 +356,7 @@ saveenv
 | `wrong system CONTROL board` | 目录名或 CONTROL 不是 `zte_f7005mv3` | 用本文的 `sysupgrade-tar` 配方重新打包 |
 | `wrong metadata board/target` | 元数据 board/target/devices 不匹配 | 由 `append-metadata` 自动生成，不要手改 |
 | `FDT layout mismatch` | 分区 label/offset/size/顺序不符 | 按 4.1 节对齐，不要只改一部分 |
-| `FDT must describe whole flash + 5 partitions` | 仍是旧 8 分区表 | 按 4.1 节替换 |
+| `FDT must describe 5 partitions` | 分区数量不对 | 按 4.1 节替换（whole flash 可选） |
 | `unexpected mtd alias` | DTS 里有 `mtdN` 别名 | 删除 `/aliases` 中的 mtd 项 |
 | `invalid/truncated uImage size` 或 FIT 被拒 | kernel 既不是合法 uImage 也不是合法 FIT | 确认 magic：`d00dfeed` 为 FIT，需含 `/images` 内联数据和 `/configurations/kernel` 引用 |
 | `rootfs.ubi is not a PEB-aligned UBI image` | 预构建 UBI 未对齐 | 用 4.2 节 `f7005_ubinize` 生成，或直接使用裸 squashfs root |
@@ -367,7 +367,7 @@ saveenv
 
 | 名称 | 值 |
 | --- | --- |
-| bootweb 链接/加载地址 | `0x98000000` |
+| bootweb 链接/加载地址 | `0x93000000` |
 | bootweb 区 | `0x4C0000`，others 尾部 256 KiB |
 | kernel 分区 / 写窗口 | `0x700000`，16 MiB（不再有 dtb 槽位） |
 | ubi 分区 / 写窗口 | `0x1700000`，233 MiB |
@@ -432,7 +432,7 @@ bootweb 现在同时接受两种 root：
 - 生成流仍走原有“跳过坏块、LEB 编号不变”的写入路径；
 - `image_seq` 由 squashfs 内容 CRC 派生，换包后序列号随之变化。
 
-验证情况：主机侧 68 项测试全部通过，包括生成 UBI 的卷表/头字段、首块坏块重定位、以及原预构建 UBI 路径不回归；用真实 `sysupgrade.bin` 的 7,564,288 B root 生成 8,126,464 B UBI，与 `ubinize`（同 PEB/page/vol_size）字节级完全一致。
+验证情况：主机侧 69 项测试全部通过，包括生成 UBI 的卷表/头字段、首块坏块重定位、以及原预构建 UBI 路径不回归；用真实 `sysupgrade.bin` 的 7,564,288 B root 生成 8,126,464 B UBI，与 `ubinize`（同 PEB/page/vol_size）字节级完全一致。
 
 真机验证（2026-11-30，`bootweb-f7005-ubi.img` 133,160 B，已写入 `0x700000`，回读 CRC32 `0x402f70e6` 与主机一致）：直接上传标准 `sysupgrade.bin` → 确认页显示 root 生成 8,126,464 B → 执行 3/3 success（当时仍写 dtb 槽位；新版本为 2 步）→ 重启进入 Linux 7.3.6。`mtdinfo -u` 显示 `rootfs` 60 LEB（7.2 MiB）、`rootfs_data` 1752 LEB（212.1 MiB），`/overlay` 可用 189.3 MiB。标准 sysupgrade 的重复 `supported_devices` 与缺失 `dtb` 成员（改从 FIT 内嵌 DTB 提取）均已兼容。
 
@@ -447,6 +447,9 @@ bootweb 现在同时接受两种 root：
 | 分区名 `bootflags` → `others` | DTS 与 bootweb 内置表均已改为原厂名 `others`；不再接受旧标签，旧包需重新构建 |
 | kernel 尾部 dtb 槽位 | 写入与启动探测均已移除：F7005 写入计划变为 `rootfs.ubi → kernel` 两步（D840N 仍为三步），布局由编译期固定；dtb 仍从成员或 FIT 提取并做布局校验。已随 5 分区布局实机验证 |
 | 5 分区布局 | bootweb 移入 others 尾部 `0x4C0000`，kernel 下移到 `0x700000`，ubi 扩为 233 MiB；DTS/bootweb 校验/写窗口/bootcmd 均已同步。`0x4C0000..0x500000` 实测全 `0xFF`，others 分区坏块数 0。**已实机验证**：rootfs_data 1760 LEB，overlay 可用 190.2 MiB |
+| whole flash 校验 | 5 个实际分区必需且逐项校验；`whole flash` 视图可有可无，bootweb 忽略，不再因缺少该节点拒收 5 节点 DTB |
+| bootweb 加载地址 | F7005 改为 `0x93000000`（D840N 仍 `0x98000000`），bootcmd/`serve` 命令同步；120 MiB 缓冲落在实测窗口 `0x93000000..0x9D6F9000` 内。已实机验证 |
+| 上传缓冲 | `BW_UPLOAD_BYTES` 24 MiB → 120 MiB；squashfs 包约 ≤60 MB（需同时生成 UBI），页面显示上限。已用 1.4.0 的 36.2 MB 包验证 |
 
 分区改名后，建议同步更新 U-Boot 环境中的 `mtdparts`（仅保持环境一致，内核以 DTB 为准）；`/proc/mtd` 中 mtd2 将显示 `others`，不再有独立的 u-boot-env/bootweb 节点。旧固件的 DTB 仍是 `bootflags`，新 bootweb 会拒收，需重新构建后再刷。
 
@@ -455,13 +458,47 @@ bootweb 现在同时接受两种 root：
 ### 11.6 5 分区迁移顺序（2026-11-30 已执行）
 
 1. 重编固件（DTS 已改为 5 分区）和 bootweb 镜像；
-2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 129,256 B = `0x1F8E8`，sha256 `7bb1fd3e…d8e64475`，整文件 CRC32 `0xF6E3C0D5`）：
-   `nand erase 0x4c0000 0x40000` + `nand write 0x98000000 0x4c0000 0x1f8e8`，再 `nand read 0x98000000 0x4c0000 0x1f8e8; crc32 0x98000000 0x1f8e8`；
+2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 130,888 B = `0x1FF48`，sha256 `20fd2c22…e2f3e91`，整文件 CRC32 `0x831A0CD6`）：
+   `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x1ff48`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x1ff48`（应为 `0x831A0CD6`）；
 3. 更新 `bootcmd`/`mtdparts` 并 `saveenv`；
-4. 重启时按住 Reset（或执行 `bootm 0x98000000 serve`）进入新 bootweb；
+4. 重启时按住 Reset（或执行 `bootm 0x93000000 serve`）进入新 bootweb；
 5. 上传新 `sysupgrade.bin`，确认页应为 `rootfs.ubi → kernel` 两步，root 起点 `0x1700000`；
 6. 重启进入 Linux，核对 `/proc/mtd` 为 5 分区、`rootfs_data` 约 1760 LEB。
 
 注意：第 3 步之后 `0x700000` 不再是启动入口；在第 5 步完成前 Linux 无法启动是预期行为，不要断电。
 
-实测结果：bootweb 129,256 B / CRC32 `0xF6E3C0D5` 写入 `0x4C0000` 并回读一致；新 `sysupgrade.bin`（14,817,581 B / sha256 `5d07fb42…b5863c49`）上传后确认页显示 `rootfs.ubi 8,126,464 B → kernel 7,248,916 B`，写入 `2/2 success`；重启后 `/proc/mtd` 为 whole flash + 5 分区，`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB。
+5 分区首次刷写实测（当时 bootweb 仍为 `0x98000000` / 24 MiB）：新 `sysupgrade.bin`（14,817,581 B / sha256 `5d07fb42…b5863c49`）上传后确认页显示 `rootfs.ubi 8,126,464 B → kernel 7,248,916 B`，写入 `2/2 success`；重启后 `/proc/mtd` 为 whole flash + 5 分区，`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB。
+
+### 11.7 0x93000000 / 120 MiB 实机验证（2026-11-30）
+
+- F7005 bootweb 链接/加载地址改为 `0x93000000`，上传缓冲改为 120 MiB；U-Boot 的 `bootcmd`/`bwsvc` 已更新并 `saveenv`。
+- 新镜像 130,888 B / 整文件 CRC32 `0x831A0CD6` 写入 `0x4C0000`，U-Boot 回读 crc32 一致；Linux 内设备 sha256 `20fd2c22…e2f3e91`。
+- 新 bootweb `/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`。
+- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）上传：状态 `ready`，确认页显示 `rootfs.ubi 30,146,560 B → kernel 7,282,324 B`；仅验证未确认写入。
+- 取消并重启后当前固件正常启动，`/proc/mtd` 仍为 5 分区，`/dev/mtd2` 偏移 `0x1C0000` 处 bootweb sha256 为 `20fd2c22…e2f3e91`。
+
+### 11.8 U-Boot 环境变量核对（2026-11-30）
+
+`printenv` 现状（Environment size: 919/131068 bytes，已 `saveenv`）：
+
+| 变量 | 当前值 | 结论 |
+| --- | --- | --- |
+| `bootcmd` | `nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000` | 正确：先 bootweb 后 kernel；kernel 偏移/长度与 16 MiB 分区一致 |
+| `bwsvc` | `nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000 serve` | 正确，进入网页刷机的快捷命令 |
+| `bootweb` | `nand read 0x98000000 0x700000 0x100000; bootm 0x98000000 serve` | **遗留的 D840N 写法**（`0x98000000`、从 kernel 偏移读 1 MiB）。`bootcmd` 未引用，但手工 `run bootweb` 会把 kernel 区数据当镜像启动，建议改为与 `bwsvc` 相同或删除 |
+| `bootargs` | `console=ttyAMA0,115200n8 vid=5 mem=512M ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_0 rootfstype=squashfs ro rootwait` | 内核启用 `CONFIG_CMDLINE_FORCE`，该项被忽略；保留仅作参照，不是启动依据 |
+| `mtdparts` | `256m@0x0(whole flash),3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),16m@0x700000(kernel),233m@0x1700000(ubi)` | 与 5 分区 DTB 一致；内核以 DTB 为准 |
+| `bootdelay` | `1` | 1 秒中断窗口，符合按住 Reset / 串口打断的用法 |
+| `ethaddr` | `54:2b:76:8b:0b:ea` | 原厂 MAC，勿改 |
+| `ipaddr` / `serverip` | `192.168.1.1` / `192.168.1.22` | 仅刷机时使用；`serverip` 指向当前 TFTP 主机 |
+| `filesize` / `fileaddr` / `fdtcontroladdr` / `initrd_*` | `1ff18` / `93000000` / `9ee5cc50` / `0` | `saveenv` 会把运行时变量一并存盘，均为上次 `tftpboot`/启动的残留，启动时会被重新赋值，无影响（`filesize` 已过时，仅显示用） |
+| `tftpdstp` | `6969` | 命名像 TFTP 目的端口，但实测 RRQ 仍到达主机 69 端口并传输成功；本 U-Boot 未按此值发往 6969，确认前不要依赖它 |
+
+需要修正的两点：
+
+1. `bootweb` 变量是 D840N 旧布局（`0x98000000`、kernel 偏移 `0x700000` 读 1 MiB），在 F7005 上无效且危险，建议改为
+   `setenv bootweb 'nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000 serve'; saveenv`，
+   或 `setenv bootweb; saveenv` 删除。
+2. kernel 载入地址 `0x82000000` 与本文第 4 章示例 `0x88000000` 不一致。当前 7.28 MiB kernel 实测可启动（解压目标 `0x80200000` 向上、FIT 源 `0x82000000` 向上，尚未相撞），但 kernel 分区上限为 16 MiB，接近上限时解压后的 Image 可能覆盖 FIT 源。若要留足余量，建议统一为 `0x88000000`：
+   `setenv bootcmd 'nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x88000000 0x700000 0x1000000; bootm 0x88000000'; saveenv`，
+   `flash-script/f7005_env.py` 的 `DEFAULT_BOOTCMD` 与 README/教程需同步。当前未改动，以实测可启动的 `0x82000000` 为准。
