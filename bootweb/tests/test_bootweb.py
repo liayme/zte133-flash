@@ -421,11 +421,11 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         result = self.core.validate(self.package(), layout="f7005")
         self.assertEqual(result.layout, 1)
         self.assertEqual([result.writes[i].name.decode() for i in range(result.count)],
-                         ["rootfs.ubi", "dtb", "kernel"])
+                         ["rootfs.ubi", "kernel"])
         self.assertEqual([result.writes[i].offset for i in range(result.count)],
-                         [0x1800000, 0x1700000, 0x800000])
+                         [0x1800000, 0x800000])
         self.assertEqual([result.writes[i].capacity for i in range(result.count)],
-                         [0xe800000, 0x20000, 0xf00000])
+                         [0xe800000, 0xf00000])
 
     def test_metadata_must_match_the_runtime_layout(self):
         # fixtures.system() infers F7005 metadata from the CONTROL board, so the
@@ -450,17 +450,17 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         parts = sys_parts_f7005()
         parts["root"] = parts.pop("rootfs.ubi")
         result = self.core.validate(system(parts, prefix=F7005_PREFIX), layout="f7005")
-        self.assertEqual(result.count, 3)
+        self.assertEqual(result.count, 2)
         self.assertEqual(result.writes[0].name.decode(), "rootfs.ubi")
 
     def test_accepts_fit_kernel_container(self):
         parts = sys_parts_f7005()
         parts["kernel"] = fit()
         result = self.core.validate(system(parts, prefix=F7005_PREFIX), layout="f7005")
-        self.assertEqual(result.count, 3)
-        self.assertEqual(result.writes[2].name.decode(), "kernel")
-        self.assertEqual(result.writes[2].length, len(parts["kernel"]))
-        self.assertEqual(result.writes[2].offset, 0x800000)
+        self.assertEqual(result.count, 2)
+        self.assertEqual(result.writes[1].name.decode(), "kernel")
+        self.assertEqual(result.writes[1].length, len(parts["kernel"]))
+        self.assertEqual(result.writes[1].offset, 0x800000)
 
     def test_rejects_malformed_fit_kernel(self):
         for bad in (fit(empty_data=True), fit(kernel="kernel-2"), fit(drop_config=True)):
@@ -478,6 +478,16 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.reject(self.package({"dtb": fdt_f7005(bootargs="root=/dev/ubiblock0_0")}),
                     "must not carry bootargs")
         self.reject(self.package({"dtb": fdt_f7005(duplicate_whole=True)}), "exactly 8 partitions")
+        self.reject(self.package({"dtb": fdt_f7005(labels={"others": "misc"})}),
+                    "FDT partition order/label changed")
+
+    def test_accepts_legacy_bootflags_label(self):
+        # Packages built before the "bootflags" -> "others" rename keep working;
+        # offset/size/read-only are still matched against the same slot.
+        result = self.core.validate(
+            self.package({"dtb": fdt_f7005(labels={"others": "bootflags"})}),
+            layout="f7005")
+        self.assertEqual(result.count, 2)
 
     def test_builds_ubi_from_stock_squashfs_root(self):
         # A stock sysupgrade.bin root is raw squashfs; execution must build the
@@ -518,20 +528,20 @@ class F7005Tests(EngineHarness, unittest.TestCase):
 
     def test_stock_sysupgrade_without_dtb_uses_fit_dtb(self):
         # OpenWrt sysupgrade-tar.sh packs CONTROL/kernel/root only; for a FIT
-        # the DTB is inside the kernel container and must still be validated
-        # and written to the dtb slot.
+        # the DTB is inside the kernel container and must still be validated.
+        # F7005 no longer writes the retired kernel-tail dtb slot.
         p = sys_parts_f7005()
         del p["dtb"]
         p["kernel"] = fit(dtb=fdt_f7005())
         p["rootfs.ubi"] = squashfs(300000)
         data = system(p, prefix=F7005_PREFIX)
         result = self.core.validate(data, layout="f7005")
-        self.assertEqual(result.count, 3)
+        self.assertEqual(result.count, 2)
         self.assertEqual(result.root_generated, 1)
         nand = SparseNand(nand_seed_f7005(), layout="f7005")
         rc, error = self.execute(data, nand, "f7005")
         self.assertEqual(rc, 0, error)
-        self.assertEqual(nand.read(0x1700000, 4), b"\xd0\x0d\xfe\xed")
+        self.assertNotIn(("erase", 0x1700000), nand.events)
 
     def test_rejects_non_ubi_or_unaligned_root(self):
         self.reject(self.package({"rootfs.ubi": ubi(0x18000)}), "PEB-aligned")
@@ -543,8 +553,8 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         del parts["rootfs.ubi"]
         self.reject(system(parts, prefix=F7005_PREFIX), "missing archive member")
 
-    def test_rejects_oversized_kernel_or_dtb(self):
-        self.reject(self.package({"dtb": fdt_f7005() + b"\0" * 0x10000}), "capacity")
+    def test_rejects_oversized_kernel(self):
+        self.reject(self.package({"kernel": uimage() + b"\0" * 0xf00000}), "capacity")
 
     def test_rejects_uboot_updates_on_layout_one(self):
         self.reject(boot(self.core.base_for("f7005")), "U-Boot updates are not supported")
@@ -556,8 +566,8 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         rc, error = self.execute(self.package(parts), nand, "f7005")
         self.assertEqual(rc, 0, error)
         self.assertEqual(nand.read(0x800000, len(parts["kernel"])), parts["kernel"])
-        self.assertEqual(nand.read(0x1700000, len(parts["dtb"])), parts["dtb"])
         self.assertEqual(nand.read(0x1800000, len(parts["rootfs.ubi"])), parts["rootfs.ubi"])
+        self.assertFalse(any(0x1700000 <= off < 0x1720000 for _, off in nand.events))
         self.assertEqual(nand.read(0, 0x200000), seed)
         self.assertFalse(any(off < 0x800000 for _, off in nand.events))
 

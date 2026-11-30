@@ -192,17 +192,16 @@ typedef void (*bw_do_reset_fn)(void *cmdtp, int flag, int argc,
  * validated-looking range; env repair uses the separate 0x180000 window below,
  * gated by BW_CAP_ENV_REPAIR. */
 #if BW_PLATFORM_F7005
-/* kernel (15 MiB, DTB sits at 0x1700000 so the span must stop at 0xf00000),
- * the DTB block, and the whole 232 MiB ubi partition starting at 0x1800000
- * (there is no factory partition any more). Everything below 0x800000 --
+/* kernel (15 MiB; bootcmd reads up to 0x1700000) and the whole 232 MiB ubi
+ * partition starting at 0x1800000 (there is no factory partition any more).
+ * The kernel-tail DTB slot was retired, so no separate span is allowed.
+ * Everything below 0x800000 --
  * including the stock 2 MiB "parameter tags" window at 0x500000 that holds the
  * optical-port calibration -- is outside every write span. There is no env
  * window: the F7005 env at 0x280000 needs its own template and is never
  * repaired. */
 #define BW_WRITE_START 0x800000u
 #define BW_WRITE_END   0x1700000u
-#define BW_DTB_START   0x1700000u
-#define BW_DTB_END     0x1720000u
 #define BW_ROOT_START  0x1800000u
 #define BW_ROOT_END    0x10000000u
 #define BW_ENV_START   0u
@@ -809,13 +808,10 @@ static int bw_nand_read(void *context, uint32_t offset, void *dst, size_t length
 #endif /* !BW_PLATFORM_F7005 */
 
 #if BW_VENDOR_WRITE_ENABLE
-/* ---- measured write/reset callbacks (kernel+dtb+root spans) ---- */
+/* ---- measured write/reset callbacks (kernel+root spans) ---- */
 static int bw_write_in_window(uint32_t offset, uint32_t length) {
     uint64_t end = (uint64_t)offset + length;
     if (offset >= BW_WRITE_START && end <= BW_WRITE_END) return 1;
-#if BW_PLATFORM_F7005
-    if (offset >= BW_DTB_START && end <= BW_DTB_END) return 1;
-#endif
     if (offset >= BW_ROOT_START && end <= BW_ROOT_END) return 1;
     if (offset >= BW_ENV_START && end <= BW_ENV_END) return 1;
     return 0;

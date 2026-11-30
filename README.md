@@ -4,7 +4,7 @@
 
 目前有两条路径：
 
-1. **bootweb 网页刷机（推荐，已实机验证）**：U-Boot 先进入 bootweb，电脑访问 `192.168.9.1` 上传 `bootweb.bin`，由 bootweb 写入 rootfs/dtb/kernel。
+1. **bootweb 网页刷机（推荐，已实机验证）**：U-Boot 先进入 bootweb，电脑访问 `192.168.9.1` 上传 `bootweb.bin`，由 bootweb 写入 rootfs/kernel（D840N 仍为 rootfs/dtb/kernel）。
 2. **telnet + initramfs（旧路径，未完成真机验证）**：不拆机，用 telnet 写 kernel2 并引导 initramfs，再 sysupgrade。
 
 两条路径都把 249 MiB 空间合并成 `kernel 16 MiB + ubi 232 MiB`；失败路径仍需要 TTL 救砖，所以“免拆”指正常流程，不是零风险。
@@ -91,13 +91,15 @@ telnet 可用后，继续下面的“快速开始”。
 | `0x0000000` | 256 MiB | 整片 NAND | whole flash（只读视图） |
 | `0x0000000` | 3 MiB | u-boot | u-boot（保留，只读） |
 | `0x0280000` | 128 KiB | u-boot 尾部 | u-boot-env（只读） |
-| `0x0300000` | 2 MiB | others | bootflags（保留，只读） |
+| `0x0300000` | 2 MiB | others | others（保留，只读） |
 | `0x0500000` | 2 MiB | parameter tags | parameter tags（保留，只读） |
 | `0x0700000` | 1 MiB | wlan 前段 | bootweb |
 | `0x0800000` | 16 MiB | wlan 余段 / usercfg / middle / kernel1 前 1 MiB | kernel |
 | `0x1800000` | 232 MiB | kernel1 余段 / kernel2 / osgi / plugin_data | ubi（rootfs + overlay） |
 
-`/proc/mtd` 中 `mtd0` 是整片 256 MiB 只读视图，`mtd1` u-boot，`mtd2` u-boot-env，`mtd3` bootflags，`mtd4` parameter tags，`mtd5` bootweb，`mtd6` kernel，`mtd7` ubi。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
+`/proc/mtd` 中 `mtd0` 是整片 256 MiB 只读视图，`mtd1` u-boot，`mtd2` u-boot-env，`mtd3` others，`mtd4` parameter tags，`mtd5` bootweb，`mtd6` kernel，`mtd7` ubi。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
+
+> 2026-11-30 起 mtd3 label 由临时名 `bootflags` 改为原厂 `others`；bootweb 兼容旧包的 `bootflags` 标签。
 
 原厂没有 `mtdparts`，启动靠 `bootcmd=zxboot`；新内核的 DTB 使用固定分区，因此必须先把内核放到 `0x800000`、UBI 放到 `0x1800000`。
 
@@ -140,11 +142,11 @@ bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`�
 
 1. `GET /api/state` 取 64 位 `token`；
 2. `POST /api/upload`，头带 `X-Bootweb-Token`，body 为整包；必须禁用 `Expect: 100-continue`；
-3. 校验通过后状态为 `ready`，返回 `id`、`sha256` 和三步写入计划；
+3. 校验通过后状态为 `ready`，返回 `id`、`sha256` 和写入计划；
 4. `POST /api/confirm`，body 为 `<id>\n<sha256>\n`；
 5. 轮询 `/api/state` 到 `success`，再 `POST /api/reboot`。
 
-写入顺序固定为 **rootfs.ubi → dtb → kernel**；root 会擦除整个 232 MiB UBI 区，本次实测约 30 秒完成并校验。
+F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dtb → kernel）；root 会擦除整个 232 MiB UBI 区，本次实测约 30 秒完成并校验。
 
 > 标准 `sysupgrade.bin` 现在可以直接给 bootweb：root 是裸 squashfs 时，bootweb 会现场生成 UBI 容器；也仍然接受预构建的 `rootfs.ubi`。Linux 侧 `sysupgrade` 行为不变。
 
@@ -156,7 +158,7 @@ bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`�
 2. **`nand erase.part` 不可用**：该 U-Boot 未编入 mtdparts 支持，写 bootweb 需用裸偏移 `nand erase 0x700000 0x100000` + `nand write 0x98000000 0x700000 0x1ecb8`，再 `nand read` 回读 `crc32`。
 3. **`bootm ... serve` 必须用新读入的镜像**：先执行普通 `bootm` 会改写 RAM，第二次 bootm 报 `Wrong Image Format`。
 4. **fwtool CRC 口径**：bootweb 校验的是 `crc_run(..., 0xffffffff)`（无最终取反），不是标准 zlib 值；手工追加会 CRC mismatch，应使用 OpenWrt `staging_dir/host/bin/fwtool -I <meta.json> <tar>`。
-5. **metadata 设备列表重复**：OpenWrt `append-metadata` 生成了重复的 `zte,f7005mv3`，bootweb 拒绝并报 `missing/duplicate supported device identifiers`；需去重后再追加。
+5. **metadata 设备列表重复**：OpenWrt `append-metadata` 生成重复的 `zte,f7005mv3`；bootweb 现容忍完全相同的重复项，无需手工去重（缺失或冲突仍拒绝）。
 6. **bootweb 报 `env needs_repair`**：`crc_ok/version_ok` 为 false，但 `bootcmd` 实际生效、系统正常启动；后续需核对 env 读取口径，避免误触发 env 修复覆盖 bootcmd。
 
 ### 5. env 位置与格式
@@ -272,9 +274,11 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 已在 F7005MV3 实机验证：
 
 - bootweb 构建、RAM 入口、写入 `0x700000` 并回读 CRC 一致；
-- bootweb 网页服务 `192.168.9.1`、刷机包校验 `ready`、root/dtb/kernel 三步写入 `success`；
+- bootweb 网页服务 `192.168.9.1`、刷机包校验 `ready`、root/kernel 两步写入 `success`；
 - FIT `bootcmd` 保存后重启，正常进入 ImmortalWrt 25.12.1 / Linux 7.3.6；
-- 8 分区、UBI `rootfs`/`rootfs_data`、overlay 178.7 MiB、MAC 继承、LAN/PON 接口验收。
+- 8 分区、UBI `rootfs`/`rootfs_data`、overlay 178.7 MiB、MAC 继承、LAN/PON 接口验收；
+- 标准 `sysupgrade.bin`（裸 squashfs root）在线生成 UBI 后刷写成功：rootfs 60 LEB / rootfs_data 1752 LEB，`/overlay` 可用 189.3 MiB；
+- 缺 `dtb` 成员时从 FIT 内嵌 DTB 提取；分区名 `bootflags` 已改回原厂 `others`（旧包仍兼容）。
 
 旧 telnet 路径已验证：telnet 登录、env 解析与 CRC、`/upgtempfile` 上传、菜单第 1/2 步。
 

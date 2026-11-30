@@ -32,7 +32,7 @@ kernel 必须是 ARM64/Linux/gzip uImage，load/entry 为 `0x80200000`，长度�
 
 DTB 检查根板型、唯一 fixed-partitions 表、全部分区偏移和长度、boot/tags 只读属性、mtd 别名、root 编号与当前选择的布局。分区表及祖先节点不能禁用；`/chosen/bootargs` 必须保留 JFFS2 `/dev/mtdblock5`，拒绝重复 root 和 `mtdparts=`/`ubi.mtd=` 覆盖。root 检查 JFFS2 首节点头与 Linux CRC，不声称进行了完整文件系统一致性检查。
 
-所有成员 SHA256 和整包 SHA256 在 RAM 中计算。只能按 `root → dtb → kernel` 固定顺序写入，浏览器和更新包不能指定偏移。
+所有成员 SHA256 和整包 SHA256 在 RAM 中计算。只能按固定顺序写入：F7005 为 `root → kernel`，D840N 为 `root → dtb → kernel`；浏览器和更新包不能指定偏移。
 
 ## U-Boot 候选包
 

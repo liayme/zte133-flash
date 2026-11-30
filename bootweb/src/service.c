@@ -162,12 +162,12 @@ int bw_serve(struct bw_platform *p) {
        !p->nand.is_bad||!p->nand.erase||!p->nand.write_page||!p->scratch||p->scratch_capacity<BW_ERASE_SIZE)return -1;
     bw_zero(&s,sizeof(s));s.p=p;s.phase="idle";
     /* The installed partition table decides the legal write spans AND the code
-     * fingerprint window, so it must be read first. Only two tables remain:
-     * D840N V13 keeps its DTB at 0x1300000, F7005 keeps it at kernel+0xF00000
-     * (0x1700000). Both candidates are ECC-checked and fail closed. */
+     * fingerprint window, so it must be read first. D840N V13 keeps its DTB at
+     * 0x1300000. F7005 stores no partition DTB on flash: its layout comes from
+     * the build and the base fingerprint still fails closed. */
     {uint8_t hdr[40];uint32_t total,lay;int ok=-1;unsigned i;
-     static const uint32_t dtbs[2]={0x1300000u,0x1700000u};
-     for(i=0;i<2&&ok;i++) {
+     static const uint32_t dtbs[1]={0x1300000u};
+     for(i=0;i<1&&ok;i++) {
          if(p->nand.read(p->nand.context,dtbs[i],hdr,sizeof(hdr))||bw_be32(hdr)!=0xd00dfeed)continue;
          total=bw_be32(hdr+4);
          if(total<40||total>0x100000||total>p->upload_capacity)continue;

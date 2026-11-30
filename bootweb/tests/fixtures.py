@@ -19,7 +19,7 @@ F7005_PREFIX = "sysupgrade-" + F7005_BOARD
 F7005_PARTS = [("whole flash", 0x0, 0x10000000, False),
                ("u-boot", 0x0, 0x300000, True),
                ("u-boot-env", 0x280000, 0x20000, True),
-               ("bootflags", 0x300000, 0x200000, True),
+               ("others", 0x300000, 0x200000, True),
                ("parameter tags", 0x500000, 0x200000, True),
                ("bootweb", 0x700000, 0x100000, False),
                ("kernel", 0x800000, 0x1000000, False),
@@ -89,12 +89,13 @@ def root(length=12):
 
 
 def fdt_f7005(*, board="zte,f7005mv3", bootargs=None, changes=None,
-              readonly=True, mtd_alias=None, duplicate_whole=False):
+              readonly=True, mtd_alias=None, duplicate_whole=False, labels=None):
     """Rebuilt F7005 DTB: 8 children (whole flash + 7), no mtd aliases and no
     /chosen bootargs; the U-Boot environment supplies the cmdline."""
     parts = []
     for index, (label, off, size, ro) in enumerate(F7005_PARTS):
         off, size = (changes or {}).get(label, (off, size))
+        label = (labels or {}).get(label, label)
         props = {"label": label.encode() + b"\0", "reg": struct.pack(">II", off, size)}
         if ro and readonly:
             props["read-only"] = b""

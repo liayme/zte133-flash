@@ -25,7 +25,7 @@
 const $=id=>document.getElementById(id);let state=null,token='',sending=false,polling=false;
 const models={'skyworth_sk-d840n':'SK-D840N','zte_f7005mv3':'ZTE F7005MV3'};
 const model=()=>state&&(state.model||models[state.board]||state.board)||'设备';
-const layoutNote=v=>v.layout==='f7005'?'（u-boot/env/bootflags/bootweb/kernel/ubi，ubi 234 MiB）':v.layout==='d840n-ubi'?'（boot/bootweb/kernel/dtb/ubi，ubi 236 MiB；rootfs.ubi 写入为整机重置语义）':'';
+const layoutNote=v=>v.layout==='f7005'?'（u-boot/env/others/bootweb/kernel/ubi，ubi 234 MiB）':v.layout==='d840n-ubi'?'（boot/bootweb/kernel/dtb/ubi，ubi 236 MiB；rootfs.ubi 写入为整机重置语义）':'';
 const states={idle:'等待上传',receiving:'接收中',validating:'校验中',ready:'校验通过，等待明确确认',queued:'已确认，等待执行',writing:'正在擦写及读回校验',success:'写入及读回完成；尚待重启验证',failed:'任务失败，未报告成功',cancelled:'任务已取消'};
 function log(s){$('logs').textContent+=(new Date().toLocaleTimeString()+' '+s+'\n');$('logs').scrollTop=$('logs').scrollHeight;}
 async function post(path,body=''){const r=await fetch(path,{method:'POST',headers:{'X-Bootweb-Token':token,'Content-Type':'application/octet-stream'},body});const v=await r.json();if(!r.ok)throw Error(v.error||('HTTP '+r.status));return v;}

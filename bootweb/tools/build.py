@@ -93,9 +93,11 @@ def main():
             "static const unsigned char bw_page[]={" + ",".join(map(str, html)) + "};\n",
             encoding="utf-8", newline="\n")
     if args.test_service:
+        # Enable the F7005 fallback so the shared service test can preset
+        # layout 1 without an on-flash marker; D840N still probes its DTB.
         subprocess.run([*command, str(ROOT / "src/service.c"), '-DBW_TEST_BASE="' + fake + '"',
                         '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"',
-                        '-DBW_TEST_BASE_V13="' + fake + '"',
+                        '-DBW_TEST_BASE_V13="' + fake + '"', "-DBW_PLATFORM_F7005=1",
                         "-o", str(build / ("bootweb-service-test" + suffix))], check=True)
     if not args.host_only or args.test_net:
         lwip = args.lwip_dir.resolve()
@@ -140,8 +142,9 @@ def main():
         subprocess.run([str(zig), "objcopy", "--output-target", "binary", str(elf),
                         str(build / (name + ".bin"))], check=True)
     if args.vendor_write:
-        print("Built C core. WRITE build: erase/page-write/reset are live for root+kernel+dtb, "
-              "plus the gated env-repair block; stage2/recovery stay locked. No device was contacted.")
+        print("Built C core. WRITE build: erase/page-write/reset are live for root+kernel "
+              "(D840N also dtb), plus the gated env-repair block; stage2/recovery stay locked. "
+              "No device was contacted.")
     elif args.f7005_write_test:
         print("Built C core. F7005 WRITE TEST build: erase/_write_oob run once on an "
               "already-erased block in 0xb00000..0xf00000, then the block is erased again. "

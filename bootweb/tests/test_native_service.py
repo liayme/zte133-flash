@@ -27,10 +27,10 @@ class MemoryHTTP:
         self.nand = SparseNand(nand_seed_f7005() if f7005 else nand_seed(),
                                capabilities=capabilities, progress=self.progress,
                                layout="f7005" if f7005 else "d840n")
-        # bw_serve probes only the two supported DTB slots: the D840N table at
-        # 0x1300000 and the F7005 kernel-tail DTB at 0x1700000.
-        self.nand.place(0x1700000 if f7005 else 0x1300000,
-                        fdt_f7005() if f7005 else fdt_d840nubi())
+        # D840N is identified by the installed DTB at 0x1300000. F7005 has no
+        # on-flash marker: the build fixes the layout, so the test presets it.
+        if not f7005:
+            self.nand.place(0x1300000, fdt_d840nubi())
         self.upload = C.create_string_buffer(2 * 1024**2)
         self.scratch = C.create_string_buffer(0x20000)
         self.token = "a" * 64
@@ -45,7 +45,7 @@ class MemoryHTTP:
                           INIT(self.reboot), INIT(self.stop))
         self.platform = Platform(self.nand.port, None, C.addressof(self.upload), len(self.upload),
                                  C.addressof(self.scratch), len(self.scratch), self.token.encode(),
-                                 0, *self.callbacks)
+                                 1 if f7005 else 0, *self.callbacks)
 
     def add(self, method, path, body=b"", *, declared=None, host="192.168.9.1", origin=None,
             token=None, disconnect_reply=False):
@@ -274,9 +274,9 @@ class NativeServiceTests(unittest.TestCase):
         self.assertFalse(transport.responses[0]["body"]["env"]["known"])
         self.assertEqual(transport.responses[-1]["body"]["state"], "success")
         erases = [off for op, off in transport.nand.events if op == "erase"]
-        self.assertEqual(len(erases), (0xe800000 + 0x20000 + 0xf00000) // 0x20000)
+        self.assertEqual(len(erases), (0xe800000 + 0xf00000) // 0x20000)
         self.assertGreaterEqual(min(erases), 0x800000)
-        self.assertIn(0x1700000, erases)
+        self.assertNotIn(0x1700000, erases)
         self.assertIn(0x1800000, erases)
         self.assertEqual(transport.nand.read(0x1800000, 4), b"UBI#")
         self.assertEqual(transport.nand.read(0, 0x200000), nand_seed_f7005())

@@ -146,7 +146,7 @@ static int no_mtd_alias(void *v,const char *path,const char *name,const uint8_t 
     ++*count;return -1;
 }
 static int f7005(struct tree *t,char *error) {
-    static const char *names[8]={"whole flash","u-boot","u-boot-env","bootflags",
+    static const char *names[8]={"whole flash","u-boot","u-boot-env","others",
                                  "parameter tags","bootweb","kernel","ubi"};
     static const uint32_t offs[8]={0,0,0x280000,0x300000,0x500000,0x700000,0x800000,
                                    0x1800000};
@@ -177,10 +177,14 @@ static int f7005(struct tree *t,char *error) {
     for(i=0;i<8;i++) {
         if(get(t,d.children[i],"label",&q)||!q.found||q.size!=slen(names[i])+1||
            !bw_equal(q.value,names[i],q.size))
-            return bw_fail(error,"FDT partition order/label changed");
+            /* Packages built before the "bootflags" -> "others" rename still
+             * carry the old label; the reg/read-only checks below keep this
+             * acceptance from weakening the layout match. */
+            if(!(i==3&&q.size==10&&bw_equal(q.value,"bootflags",10)))
+                return bw_fail(error,"FDT partition order/label changed");
         if(get(t,d.children[i],"reg",&q)||!q.found||q.size!=8||
            bw_be32(q.value)!=offs[i]||bw_be32(q.value+4)!=sizes[i])
-            return bw_fail(error,"FDT layout mismatch (u-boot/env/bootflags/tags/bootweb/kernel/ubi)");
+            return bw_fail(error,"FDT layout mismatch (u-boot/env/others/tags/bootweb/kernel/ubi)");
         if(!enabled(t,d.children[i],&q))return bw_fail(error,"disabled FDT partition");
         if(readonly[i]&&(get(t,d.children[i],"read-only",&q)||!q.found||q.size))
             return bw_fail(error,"FDT omits protected read-only partition");

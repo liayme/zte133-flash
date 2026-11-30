@@ -30,7 +30,7 @@
 | 软件 | TFTP 服务端软件 | Windows 推荐 Tftpd64（免安装，放行 UDP 69 端口）；macOS/Linux 可用 `dnsmasq` 或 `tftpd` |
 | 固件 1 | `immortalwrt-zte-zx279133-zte_f7005mv3-initramfs.itb` | 内存引导镜像（Initramfs），仅加载到 RAM 运行，用于首次切换大分区与救砖 |
 | 固件 2 | `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin` | 正式持久化系统固件（sysupgrade-tar），包含 kernel 与 squashfs rootfs，写入闪存永久生效 |
-| 固件 3（bootweb 路径） | `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin` 或预构建 `bootweb.bin` | bootweb 网页刷机包：FIT kernel + 独立 dtb + root；root 为裸 squashfs 时由 bootweb 现场生成 UBI，预构建包则直接写 `rootfs.ubi` |
+| 固件 3（bootweb 路径） | `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin` 或预构建 `bootweb.bin` | bootweb 网页刷机包：FIT kernel + root（dtb 可选，仅用于布局校验）；root 为裸 squashfs 时由 bootweb 现场生成 UBI，预构建包则直接写 `rootfs.ubi` |
 
 ### ▎ 1.2 必读安全红线（操作前请逐条确认）
 
@@ -52,10 +52,10 @@ F7005MV3 采用 256 MiB（`0x10000000`，擦除块 128 KiB）SkyHigh SPI-NAND �
 | mtd0 | whole flash | 0x00000000 | 256 MiB (0x10000000) | 只读视图 | 覆盖整片 NAND，供按绝对偏移访问（与其它节点重叠） |
 | mtd1 | u-boot | 0x00000000 | 3 MiB (0x00300000) | 只读 | 原厂 133s 加密 U-Boot、BL31 |
 | mtd2 | u-boot-env | 0x00280000 | 128 KiB (0x00020000) | 只读 | U-Boot 环境变量（与 u-boot 尾部重叠） |
-| mtd3 | bootflags | 0x00300000 | 2 MiB (0x00200000) | 只读 | 原厂 BootImageNum 等元数据（原 “others”） |
+| mtd3 | others | 0x00300000 | 2 MiB (0x00200000) | 只读 | 原厂 BootImageNum 等元数据（沿用原厂分区名） |
 | mtd4 | parameter tags | 0x00500000 | 2 MiB (0x00200000) | 只读 | 出厂 TAGH0201（MAC/SN/LOID）与光模块校准文件 |
 | mtd5 | bootweb | 0x00700000 | 1 MiB (0x00100000) | 读写 | bootweb 救援/网页刷机镜像（预留） |
-| mtd6 | kernel | 0x00800000 | 16 MiB (0x01000000) | 读写 | FIT 内核（payload ≤15 MiB；尾部 0x01700000 起为 bootweb 独立 dtb 窗口） |
+| mtd6 | kernel | 0x00800000 | 16 MiB (0x01000000) | 读写 | FIT 内核（payload ≤15 MiB；DTB 由 FIT 携带，尾部不再保留独立 dtb 窗口） |
 | mtd7 | ubi | 0x01800000 | 232 MiB (0x0e800000) | 读写(UBI) | 合并原 kernel1/2(80M) + osgi1/2(100M) + plugin_data(53M)，rootfs 198 LEB + rootfs_data 1614 LEB（Overlay 可用约 178.7 MiB） |
 
 ---
@@ -95,7 +95,7 @@ ImmortalWrt 内核已强制启用 `CONFIG_CMDLINE_FORCE=y` 且关闭了 `CONFIG_
 
 ```text
 # 1. 更新 mtdparts（8 节点；内核实际以 DTB 为准，此项仅保持环境一致）
-setenv mtdparts 'mtdparts=spi-nand0:256m@0x0(whole flash),3m@0x0(u-boot),128k@0x280000(u-boot-env),2m@0x300000(bootflags),2m@0x500000(parameter tags),1m@0x700000(bootweb),16m@0x800000(kernel),232m@0x1800000(ubi)'
+setenv mtdparts 'mtdparts=spi-nand0:256m@0x0(whole flash),3m@0x0(u-boot),128k@0x280000(u-boot-env),2m@0x300000(others),2m@0x500000(parameter tags),1m@0x700000(bootweb),16m@0x800000(kernel),232m@0x1800000(ubi)'
 
 # 2. 设置默认启动命令：从 kernel 分区读取 FIT 镜像到 0x88000000 并启动 #config-1
 setenv bootcmd 'mtd read kernel 0x88000000; bootm 0x88000000#config-1'
@@ -161,7 +161,7 @@ dev:    size   erasesize  name
 mtd0: 10000000 00020000 "whole flash"
 mtd1: 00300000 00020000 "u-boot"
 mtd2: 00020000 00020000 "u-boot-env"
-mtd3: 00200000 00020000 "bootflags"
+mtd3: 00200000 00020000 "others"
 mtd4: 00200000 00020000 "parameter tags"
 mtd5: 00100000 00020000 "bootweb"
 mtd6: 01000000 00020000 "kernel"
@@ -250,7 +250,7 @@ zte-ponctl status
 
 ### ▎ A.1 前提
 
-- bootweb 已写入 `0x700000`（本次实测 uImage 126136 B，CRC 校验通过）；
+- bootweb 已写入 `0x700000`（本次实测 uImage 133160 B，回读 CRC32 `0x402f70e6` 与主机一致）；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
 - 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 
@@ -267,33 +267,34 @@ nand read 0x98000000 0x700000 0x100000; bootm 0x98000000 serve
 
 ### ▎ A.3 刷机包格式
 
-目录固定为 `sysupgrade-zte_f7005mv3/`，四个成员：
+目录固定为 `sysupgrade-zte_f7005mv3/`，成员如下（`dtb` 可选）：
 
 | 成员 | 要求 |
 | --- | --- |
 | `CONTROL` | 恰好 `BOARD=zte_f7005mv3\n` |
 | `kernel` | FIT，≤15 MiB |
-| `dtb` | 8 节点分区表，≤64 KiB |
+| `dtb` | 可选，≤64 KiB；缺省时从 FIT 内嵌 flat_dt 提取（legacy uImage 内核必须提供） |
 | `root` / `rootfs.ubi` | 裸 squashfs（标准 `sysupgrade.bin`）或预构建 `UBI#` 容器（128 KiB PEB 对齐） |
 
-root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 131072、page 2048、LEB 126976；`rootfs` 静态卷按实际大小取整（约 59–60 LEB），`rootfs_data` 动态卷使用剩余空间（预留 42 PEB 坏块余量，首启由 fstools 格式化），约 1752 LEB。整包末尾必须追加 fwtool 元数据，且 `supported_devices` 不能重复。预构建 `rootfs.ubi`（198 LEB/1614 LEB）仍按原方式整块写入。
+root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 131072、page 2048、LEB 126976；`rootfs` 静态卷按实际大小取整（约 59–60 LEB），`rootfs_data` 动态卷使用剩余空间（预留 42 PEB 坏块余量，首启由 fstools 格式化），约 1752 LEB。整包末尾必须追加 fwtool 元数据；`supported_devices` 允许完全相同的重复项。预构建 `rootfs.ubi`（198 LEB/1614 LEB）仍按原方式整块写入。标准 `sysupgrade.bin` 实测生成 `rootfs` 60 LEB（7.2 MiB）、`rootfs_data` 1752 LEB（212.1 MiB）。
 
 ### ▎ A.4 网页/API 流程
 
 1. `GET /api/state` 取 `token`；
 2. `POST /api/upload`，头带 `X-Bootweb-Token`，body 为整包；必须禁用 `Expect: 100-continue`；
-3. 校验通过状态为 `ready`，返回 `id`、`sha256` 和三步写入计划；
+3. 校验通过状态为 `ready`，返回 `id`、`sha256` 和写入计划；
 4. `POST /api/confirm`，body 为 `<id>\n<sha256>\n`；
 5. 轮询 `/api/state` 到 `success`，再 `POST /api/reboot`。
 
-写入顺序固定为 **rootfs.ubi → dtb → kernel**；root 会擦除整个 232 MiB UBI 区，本次实测约 30 秒完成。
+F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dtb → kernel）；root 会擦除整个 232 MiB UBI 区，本次实测约 30 秒完成。
 
 ### ▎ A.5 实测结果
 
-- 写入三步 `success` 并逐段校验；
+- 写入两步 `success` 并逐段校验；
 - 重启进入 ImmortalWrt 25.12.1 / Linux 7.3.6；
 - `/proc/mtd` 为 8 节点，mtd5=bootweb、mtd6=kernel、mtd7=ubi；
-- `ubinfo`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
+- 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
+- 标准 `sysupgrade.bin`（裸 squashfs）：rootfs 60 LEB（7.2 MiB），rootfs_data 1752 LEB（212.1 MiB），`/overlay` 可用 189.3 MiB；
 - bootcmd 为 FIT：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`。
 
 ### ▎ A.6 本次遇到的问题
@@ -303,7 +304,8 @@ root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 13
 | `nand erase.part` 报不支持 | 该 U-Boot 未编入 mtdparts 支持；改用裸偏移 `nand erase 0x700000 0x100000` + `nand write 0x98000000 0x700000 0x1ecb8` |
 | `bootm ... serve` 报 Wrong Image Format | 之前执行过普通 `bootm`，RAM 镜像被改写；重新 `nand read` 后再执行 |
 | 上传报 `fwtool CRC mismatch` | bootweb 使用无最终取反的 CRC；用 OpenWrt `fwtool -I <meta.json> <tar>` 追加，不要手工算 zlib |
-| 上传报 `missing/duplicate supported device identifiers` | `append-metadata` 生成了重复设备；去重后再追加 |
+| 上传报 `missing/duplicate supported device identifiers` | `append-metadata` 生成了重复设备；现版本已容忍完全相同的重复项，无需手工去重 |
+| 上传报 `missing archive member`（缺 `dtb`） | 标准 `sysupgrade.bin` 无 dtb 成员；现版本从 FIT 内嵌 `flat_dt` 提取 |
 | bootweb 显示 `env needs_repair` | 本次未影响启动；bootcmd 已生效，待后续核对 env 读取口径 |
 
 ## 第八章 常见问题排查与救砖恢复
@@ -313,6 +315,6 @@ root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 13
 | 串口无任何输出或满屏乱码 | TX/RX 未交叉、未共地 GND、波特率错误或误用 5V 串口模块 | 断电复查接线（TX↔RX、GND↔GND、不接 VCC），终端固定 115200 8N1、关闭硬件/软件流控。 |
 | TFTP 传输满屏 T T T 超时 | 电脑未设 192.168.1.100、防火墙拦截 UDP 69、Tftpd64 绑定错网卡或文件名不对 | 临时关闭 Windows 防火墙，确认 Tftpd64 网卡选 192.168.1.100，U-Boot 下先 `ping 192.168.1.100`；仍不通可换插光猫另一个 LAN 口。 |
 | `mtd read kernel` 提示找不到分区 | `mtdparts` 漏写单引号或漏掉前缀 `mtdparts=spi-nand0:` | 执行 `printenv mtdparts` 核对格式并用 `mtd list` 确认存在 kernel；或直接改用裸片命令：`setenv bootcmd 'mtd read spi-nand0 0x88000000 0x800000 0x1000000; bootm 0x88000000#config-1' && saveenv`。 |
-| 重启后卡 U-Boot 或提示 Bad Data CRC | kernel 写入不完整、旧环境未保存或读偏移仍停在 0x6700000 | 由于 u-boot / u-boot-env / bootflags / parameter tags / bootweb 只读未受损，绝不会变砖！重新按第五章 TFTP 引导 `initramfs.itb`，核对 `bootcmd` 后重跑 `ubiformat` 与 `sysupgrade` 即可秒恢复。 |
+| 重启后卡 U-Boot 或提示 Bad Data CRC | kernel 写入不完整、旧环境未保存或读偏移仍停在 0x6700000 | 由于 u-boot / u-boot-env / others / parameter tags / bootweb 只读未受损，绝不会变砖！重新按第五章 TFTP 引导 `initramfs.itb`，核对 `bootcmd` 后重跑 `ubiformat` 与 `sysupgrade` 即可秒恢复。 |
 | 开机后无法读取光功率 / 无发射光 | 刷入了旧版固件或未完成光模块校准 | 确认刷入包含 F7005MV3 I2C1 / pwm-pins / txp(gpio2.2) 修复的新版固件；手动执行 `zte-pon-calibrate --force` 后再用 `zte-ponctl ddm` 检查。 |
 | 需要彻底回退原厂系统 | 已合并覆盖原厂 kernel1/kernel2 | 在 U-Boot 下恢复备份的原厂 `mtdparts` 与 `setenv bootcmd zxboot && saveenv`，再通过 initramfs 或 U-Boot `mtd write` 将原厂备份的 wlan / usercfg / kernel1 / kernel2 写回原偏移即可恢复。 |

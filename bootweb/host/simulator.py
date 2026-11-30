@@ -68,7 +68,6 @@ class SparseNand:
     def writable(self, off, size):
         if self.f7005:
             return (0x800000 <= off and off + size <= 0x1700000 or
-                    0x1700000 <= off and off + size <= 0x1720000 or
                     0x1800000 <= off and off + size <= FLASH_SIZE)
         return (0x180000 <= off and off + size <= 0x1A0000 or   # env repair window
                 0x300000 <= off and off + size <= 0x1400000 or  # kernel + dtb

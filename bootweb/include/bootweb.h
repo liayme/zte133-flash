@@ -71,7 +71,7 @@
 /* Only two tables are supported. Counts below are DT nodes, not just writable
  * partitions: D840N has 5 usable partitions plus a read-only u-boot-env node
  * overlapping boot (6 nodes); F7005 has 7 usable partitions (u-boot,
- * u-boot-env, bootflags, parameter tags, bootweb, kernel, ubi) plus the
+ * u-boot-env, others, parameter tags, bootweb, kernel, ubi) plus the
  * "whole flash" aggregate node (8 nodes). Older D840N generations are intentionally
  * not recognised; such a unit must be re-flashed with the current table first. */
 enum bw_layout { BW_LAYOUT_D840N = 0, BW_LAYOUT_F7005 = 1,
@@ -79,7 +79,7 @@ enum bw_layout { BW_LAYOUT_D840N = 0, BW_LAYOUT_F7005 = 1,
 /* Per-layout platform constants. D840N V13 is boot/bootweb/kernel/dtb/ubi with
  * the boot partition read-only, so the fingerprint window is stage2 (V13
  * content) and nothing below the kernel partition may be written. F7005MV3 is
- * u-boot/env/bootflags/bootweb/kernel/ubi where U-Boot and the vendor stage2
+ * u-boot/env/others/bootweb/kernel/ubi where U-Boot and the vendor stage2
  * window no longer exist under our feet, so the installed-code fingerprint is
  * the first read-only erase block and the partition DTB lives at
  * kernel+0xF00000. */
