@@ -191,6 +191,14 @@ def ubi(length=0x20000):
     return bytes(data)
 
 
+def squashfs(length=300000):
+    """Synthetic raw squashfs root, as carried by a stock sysupgrade.bin."""
+    data = bytearray(b"\xff" * length)
+    data[0:4] = b"hsqs"
+    struct.pack_into("<I", data, 4, length)
+    return bytes(data)
+
+
 def tar(items, *, directory=None, format=tarfile.USTAR_FORMAT):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w", format=format) as archive:

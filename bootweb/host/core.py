@@ -26,7 +26,9 @@ class Span(C.Structure):
 
 class Result(C.Structure):
     _fields_ = [("kind", C.c_uint32), ("layout", C.c_uint32), ("count", C.c_uint32),
-                ("package_bytes", C.c_uint64), ("package_sha256", C.c_char * 65), ("writes", Span * 3)]
+                ("package_bytes", C.c_uint64), ("package_sha256", C.c_char * 65), ("writes", Span * 3),
+                ("root_generated", C.c_uint32), ("reserved0", C.c_uint32),
+                ("root_source_offset", C.c_uint64), ("root_source_length", C.c_uint64)]
 
     def report(self):
         return {"kind": "system" if self.kind == 1 else "uboot", "layout": list(LAYOUTS)[self.layout],
@@ -91,7 +93,7 @@ class Core:
             "bw_sha256": ([C.c_void_p, C.c_size_t, C.c_void_p], None),
             "bw_crc32": ([C.c_void_p, C.c_size_t], C.c_uint32),
             "bw_validate": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Result), C.c_void_p], C.c_int),
-            "bw_execute": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Port), C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
+            "bw_execute": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Port), C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_env_check": ([C.POINTER(Port), C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_void_p], C.c_int),
             "bw_env_repair": ([C.POINTER(Port), C.c_char_p, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_task_init": ([C.POINTER(Task), C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.c_char_p], C.c_int),

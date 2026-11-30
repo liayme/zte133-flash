@@ -102,7 +102,7 @@ sysupgrade-zte_f7005mv3/
 ├── CONTROL          内容必须逐字为 "BOARD=zte_f7005mv3\n"
 ├── kernel           FIT（.itb）或 legacy uImage，≤15 MiB
 ├── dtb              独立 DTB，≤64 KiB（用于校验与落盘；FIT 内部也带一份）
-└── rootfs.ubi       整块 UBI 容器（"UBI#" 开头，长度按 128 KiB PEB 对齐）
+└── root / rootfs.ubi  裸 squashfs（标准 sysupgrade.bin）或整块 UBI 容器（"UBI#" 开头、128 KiB PEB 对齐）
 ```
 
 元数据要求：`metadata_version=1.1`、`version.board=zte_f7005mv3`、`version.target=zte/zx279133`、`supported_devices` 含 `zte,f7005mv3`。
@@ -307,7 +307,7 @@ saveenv
 | 整包（bootweb.bin） | 24 MiB | 设备端直接拒绝上传 |
 | kernel 成员 | 15 MiB | 校验失败 |
 | dtb 成员 | 64 KiB | 校验失败 |
-| rootfs.ubi | 232 MiB，且必须 128 KiB 对齐、`UBI#` 开头 | 校验失败 |
+| root | 裸 squashfs（标准 `sysupgrade.bin`，设备端生成 UBI）或预构建 `rootfs.ubi`（232 MiB 内、128 KiB 对齐、`UBI#` 开头） | 校验失败 |
 | squashfs | ≤24 MiB 卷大小 | 构建期失败 |
 
 ---
@@ -371,7 +371,7 @@ saveenv
 | `FDT must describe exactly 8 partitions` | 仍是 5 分区表 | 按 4.1 节替换 |
 | `unexpected mtd alias` | DTS 里有 `mtdN` 别名 | 删除 `/aliases` 中的 mtd 项 |
 | `invalid/truncated uImage size` 或 FIT 被拒 | kernel 既不是合法 uImage 也不是合法 FIT | 确认 magic：`d00dfeed` 为 FIT，需含 `/images` 内联数据和 `/configurations/kernel` 引用 |
-| `rootfs.ubi is not a PEB-aligned UBI image` | root 是裸 squashfs 或未对齐 | 用 4.2 节 `f7005_ubinize` 生成 |
+| `rootfs.ubi is not a PEB-aligned UBI image` | 预构建 UBI 未对齐 | 用 4.2 节 `f7005_ubinize` 生成，或直接使用裸 squashfs root |
 | `image exceeds fixed partition capacity` | kernel/dtb/root 超限 | 见第 5 节 |
 | 网页打不开 / 服务不起 | 设备指纹不匹配或 Reset 门控未通过 | 用本机首 128 KiB 的 SHA256 重新编译 bootweb；上电 3–4 秒后再按住 Reset 约 4 秒 |
 
@@ -423,8 +423,28 @@ saveenv
 
 ### 11.3 尚未完成
 
-- `bootweb.bin` 仍为手工生成（ubinize + tar + fwtool），尚未并入 `pon-onus.mk` 的 `IMAGES`；
-- 未做断电/擦写中断等异常场景测试；
-- `env.needs_repair` 的 CRC/version 口径需要与本站 U-Boot env 实现核对。
+- 断电/擦写中断等异常场景测试；
+- `env.needs_repair` 的 CRC/version 口径需要与本站 U-Boot env 实现核对；
+- 标准 `sysupgrade.bin`（裸 squashfs root）现场生成 UBI 已通过主机单元测试，尚未在真机执行写入。
+
+### 11.4 标准 sysupgrade.bin 支持（2026-11-30 新增）
+
+bootweb 现在同时接受两种 root：
+
+| root 内容 | 处理 |
+| --- | --- |
+| 裸 squashfs（标准 `sysupgrade.bin` 的 `root`） | 设备端按 libubigen 格式生成 UBI 流后写入 |
+| 预构建 `rootfs.ubi`（`UBI#`、128 KiB 对齐） | 原样写入（原有路径） |
+
+生成参数：
+
+- PEB 131072、page 2048、VID 偏移 2048、data 偏移 4096、LEB 126976；
+- `rootfs` 静态卷大小 = `ceil(squashfs 长度 / LEB)`（真实 7.5 MiB rootfs 约 60 LEB）；
+- `rootfs_data` 动态卷 = `总 PEB - 2 layout - rootfs LEB - 42`（约 1752 LEB；42 PEB 坏块余量）；
+- 只写 layout + rootfs PEB；`rootfs_data` 保持擦除，首启由 fstools 格式化；
+- 生成流仍走原有“跳过坏块、LEB 编号不变”的写入路径；
+- `image_seq` 由 squashfs 内容 CRC 派生，换包后序列号随之变化。
+
+验证情况：主机侧 67 项测试全部通过，包括生成 UBI 的卷表/头字段、首块坏块重定位、以及原预构建 UBI 路径不回归；用真实 `sysupgrade.bin` 的 7,564,288 B root 生成 8,126,464 B UBI，与 `ubinize`（同 PEB/page/vol_size）字节级完全一致。真机尚未执行该模式写入。
 
 > 命名提醒：本文中的 `bootweb.bin` 指网页刷机包；bootweb 程序本身是 `bootweb-f7005.img`（uImage，写入 `0x700000`），两者不要混用。

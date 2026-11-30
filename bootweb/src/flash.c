@@ -40,7 +40,8 @@ static int allowed(const struct bw_span *s,uint32_t off,uint32_t n,const struct 
     return 1;
 }
 int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const struct bw_port *p,
-               void *work,size_t work_bytes,char error[BW_ERROR_SIZE]) {
+               void *work,size_t work_bytes,void *ubi_work,size_t ubi_work_bytes,
+               char error[BW_ERROR_SIZE]) {
     const uint8_t *data=v;uint8_t *scratch=work,bad[BW_FLASH_SIZE/BW_ERASE_SIZE];
     struct bw_result r;char before[4][65]={{0}},after[4][65]={{0}},actual[65];unsigned i;
     const struct bw_layout_info *li=bw_layout_info(layout);
@@ -52,6 +53,17 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
     if(!(p->capabilities&BW_CAP_NATIVE_LAYOUT))
         return bw_fail(error,"native layout gate is locked");
     if(bw_validate(data,n,base,layout,&r,error))return -1;
+    if(r.root_generated) {
+        size_t generated=0;
+        if(!ubi_work||!ubi_work_bytes)
+            return bw_fail(error,"squashfs root needs a UBI work buffer");
+        if(bw_ubi_build(data+r.root_source_offset,(size_t)r.root_source_length,
+                        li->root_capacity/BW_ERASE_SIZE,ubi_work,ubi_work_bytes,
+                        &generated,error))return -1;
+        if(generated>li->root_capacity)return bw_fail(error,"generated UBI exceeds root partition");
+        r.writes[0].data_offset=0;r.writes[0].length=generated;
+        bw_sha256(ubi_work,generated,r.writes[0].sha256);
+    }
     if(r.kind==BW_UBOOT&&(p->capabilities&(BW_CAP_SERIAL_RESCUE|BW_CAP_BOOT_CONTAINER))!=
        (BW_CAP_SERIAL_RESCUE|BW_CAP_BOOT_CONTAINER))return bw_fail(error,"serial rescue/vendor boot-container gates are locked");
     if(r.kind==BW_UBOOT&&(!p->verify_boot||p->verify_boot(p->context,data+r.writes[0].data_offset,(size_t)r.writes[0].length)))
@@ -92,7 +104,7 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
             for(page=0;page<BW_ERASE_SIZE&&done<s->length;page+=BW_PAGE_SIZE) {
                 size_t z=(size_t)s->length-done,j;if(z>BW_PAGE_SIZE)z=BW_PAGE_SIZE;
                 for(j=0;j<BW_PAGE_SIZE;j++)scratch[j]=0xff;
-                bw_copy(scratch,data+s->data_offset+done,z);kick(p);
+                bw_copy(scratch,(i==0&&r.root_generated?((const uint8_t *)ubi_work):data)+s->data_offset+done,z);kick(p);
                 if(!allowed(s,off+page,BW_PAGE_SIZE,li)||p->write_page(p->context,off+page,scratch)) {
                     bw_fail(error,"NAND page write failed; manual recovery required");goto audit;
                 }

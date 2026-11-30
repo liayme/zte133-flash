@@ -41,7 +41,7 @@ static int tar(const uint8_t *p,size_t n,int system,const char *dir,const char *
             if(n-pos<1024||!all_zero(h,n-pos))return bw_fail(error,"truncated/concatenated tar end");
             /* D5 kernel+dtb-only packages may omit root; CONTROL/kernel/dtb
              * are always mandatory. */
-            if(system ? ((seen&7u)!=7u) : (seen!=((1u<<count)-1)))
+            if(system ? ((seen&15u)!=15u) : (seen!=((1u<<count)-1)))
                 return bw_fail(error,"missing archive member");
             return 0;
         }
@@ -139,29 +139,28 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
     if(!system)return bw_fail(error,"U-Boot updates are not supported");
     if(system) {
         size_t at=0;const char *pre="BOARD=",*b=li->board;
+        int root_ubi,root_sqfs;
         while(*pre)control[at++]=*pre++;while(*b)control[at++]=*b++;control[at++]='\n';control[at]=0;
         if(!text(p+m[0].off,m[0].len,control))return bw_fail(error,"wrong system CONTROL board");
+        /* A stock sysupgrade.bin carries a raw squashfs "root"; the released
+         * recovery package carries a prebuilt UBI container. Both are accepted:
+         * bw_execute() builds rootfs.ubi in RAM for the squashfs case. */
+        root_ubi=m[3].len>=4&&bw_be32(p+m[3].off)==0x55424923u;
+        root_sqfs=m[3].len>=4&&bw_equal(p+m[3].off,"hsqs",4);
+        if(!root_ubi&&!root_sqfs)
+            return bw_fail(error,"root is neither a UBI image nor squashfs");
+        if(root_ubi&&(m[3].len<BW_ERASE_SIZE||(m[3].len&(BW_ERASE_SIZE-1u))))
+            return bw_fail(error,"rootfs.ubi is not a PEB-aligned UBI image");
+        r.root_generated=root_sqfs?1u:0u;
+        r.root_source_offset=m[3].off;
+        r.root_source_length=m[3].len;
         if(layout==BW_LAYOUT_F7005) {
             if(m[1].len>0xf00000||m[2].len>0x10000||m[3].len>li->root_capacity)
                 return bw_fail(error,"image exceeds fixed partition capacity");
-            /* A UBI image is relocated as a whole stream: every PEB must be
-             * complete and the EC header must be the first thing written. */
-            if(m[3].len<BW_ERASE_SIZE||(m[3].len&(BW_ERASE_SIZE-1u))||
-               bw_be32(p+m[3].off)!=0x55424923u)
-                return bw_fail(error,"rootfs.ubi is not a PEB-aligned UBI image");
         } else {
             if(m[1].len>BW_KERNEL_D840N_CAPACITY||m[2].len>0x100000||
                m[3].len>li->root_capacity)
                 return bw_fail(error,"image exceeds fixed partition capacity");
-            /* Same whole-stream relocation rule as F7005: the writer skips
-             * bad blocks and the UBI VID headers carry LEB numbers, so the
-             * image may only shift as complete PEBs. The root member is the
-             * whole rootfs.ubi container; writing it erases the full 236 MiB
-             * span (factory-reset semantics) and preinit recreates
-             * rootfs_data on the next boot. */
-            if(m[3].len<BW_ERASE_SIZE||(m[3].len&(BW_ERASE_SIZE-1u))||
-               bw_be32(p+m[3].off)!=0x55424923u)
-                return bw_fail(error,"rootfs.ubi is not a PEB-aligned UBI image");
         }
         if(kernel(p+m[1].off,m[1].len,error)||bw_fdt_layout(p+m[2].off,m[2].len,layout,error))return -1;
         if(layout==BW_LAYOUT_F7005) {
@@ -180,6 +179,11 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
             span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
             span(&r.writes[1],p,m[2],"dtb",0x1300000u,0x100000u);
             span(&r.writes[2],p,m[1],"kernel",0x300000u,BW_KERNEL_D840N_CAPACITY);r.count=3;
+        }
+        if(r.root_generated) {
+            /* bw_execute() fills these after building the UBI stream. */
+            r.writes[0].data_offset=0;r.writes[0].length=0;
+            bw_zero(r.writes[0].sha256,sizeof(r.writes[0].sha256));
         }
     }
     bw_sha256(p,n,r.package_sha256);bw_copy(out,&r,sizeof(r));return 0;

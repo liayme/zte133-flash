@@ -46,6 +46,8 @@ static uint32_t crc_run(const void *v,size_t n,uint32_t c) {
 uint32_t bw_crc32(const void *v,size_t n) {return crc_run(v,n,0xffffffffu)^0xffffffffu;}
 /* Linux/JFFS2 crc32(0, ...): initial zero, NO final complement. */
 uint32_t bw_crc32_linux(const void *v,size_t n) {return crc_run(v,n,0);}
+/* UBI on-flash CRC: crc32(0xffffffff, ...), no final complement. */
+uint32_t bw_crc32_ubi(const void *v,size_t n) {return crc_run(v,n,0xffffffffu);}
 static uint32_t rotr(uint32_t x,unsigned n) { return (x>>n)|(x<<(32-n)); }
 static void transform(struct bw_hash *s,const uint8_t *p) {
     static const uint32_t k[64]={

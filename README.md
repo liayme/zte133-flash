@@ -35,11 +35,12 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 | --- | --- | --- | --- |
 | bootweb 程序（裸数据） | `bootweb-f7005.bin` | 126,072 B | `fcdf681d…a3f3c0` |
 | bootweb 程序（uImage，写 `0x700000`） | `bootweb-f7005.img` | 126,136 B | `f96c7b66…5dc7104` |
+| bootweb 程序（新增 UBI 生成，未刷入） | `bootweb-f7005-ubi.img` | 132,344 B | `e0df8d41…2e126e4a` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5008b8a1…51be9680` |
 
-`bootweb.bin` 与 `sysupgrade.bin` 用途不同：前者给 bootweb 网页刷机（root 是整块 `rootfs.ubi`），后者给运行中的 Linux `sysupgrade`（root 是裸 squashfs），不能混用。
+`bootweb.bin` 与 `sysupgrade.bin` 现在可以共用同一份标准 `sysupgrade.bin`：bootweb 遇到裸 squashfs root 会现场生成 `rootfs.ubi`，遇到预构建 UBI 则原样写入。Linux 侧 `sysupgrade` 继续使用同一份包。
 
 ## 开启 telnet（设备未开启时）
 
@@ -120,7 +121,7 @@ nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000
 
 > `bootm` 会改写内存里的镜像；执行过一次普通 `bootm` 后必须重新 `nand read`，否则再带 `serve` 会报 `Wrong Image Format`。
 
-### 3. bootweb 网页刷机（推荐，已实机验证）
+### 3. bootweb 网页刷机（预构建 UBI 已实机验证；squashfs 现场生成待实机）
 
 bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`。
 
@@ -131,9 +132,9 @@ bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`�
 | `CONTROL` | 恰好 `BOARD=zte_f7005mv3\n` |
 | `kernel` | FIT，≤15 MiB |
 | `dtb` | 8 节点分区表，≤64 KiB |
-| `rootfs.ubi` | `UBI#` 开头、128 KiB PEB 对齐 |
+| `root` / `rootfs.ubi` | 裸 squashfs（标准 `sysupgrade.bin`）或预构建 `UBI#` 容器 |
 
-`rootfs.ubi` 参数（实机验证值）：PEB 131072、page 2048、LEB 126976；`rootfs` 静态卷 198 LEB（23.9 MiB），`rootfs_data` 动态卷 1614 LEB（195.4 MiB）。整包末尾必须带 fwtool 元数据。
+`root` 是裸 squashfs 时，bootweb 在设备内存里按 libubigen 的格式生成 `rootfs.ubi`：`rootfs` 静态卷按 squashfs 实际大小取整到 LEB（约 59–60 LEB），`rootfs_data` 动态卷使用剩余空间（预留 42 PEB 给坏块，首启由 fstools 格式化）。生成后的参数：PEB 131072、page 2048、LEB 126976；7.5 MiB rootfs 对应约 60 LEB，`rootfs_data` 约 1752 LEB。整包末尾必须带 fwtool 元数据；生成流仍走原有跳坏块写入路径。预构建 `rootfs.ubi`（198 LEB/1614 LEB）仍按原方式写入。
 
 网页/脚本流程：
 
@@ -145,7 +146,7 @@ bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`�
 
 写入顺序固定为 **rootfs.ubi → dtb → kernel**；root 会擦除整个 232 MiB UBI 区，本次实测约 30 秒完成并校验。
 
-> `sysupgrade.bin` 不能直接给 bootweb：它的 root 是裸 squashfs，bootweb 要求整块 UBI 容器。
+> 标准 `sysupgrade.bin` 现在可以直接给 bootweb：root 是裸 squashfs 时，bootweb 会现场生成 UBI 容器；也仍然接受预构建的 `rootfs.ubi`。Linux 侧 `sysupgrade` 行为不变。
 
 本次实机结果：`mtd5=bootweb`、`mtd6=kernel`、`mtd7=ubi`；`rootfs_data` 1614 LEB，overlay 可用 178.7 MiB；系统为 ImmortalWrt 25.12.1 / Linux 7.3.6。
 

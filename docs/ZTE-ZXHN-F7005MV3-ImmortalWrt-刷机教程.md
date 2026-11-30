@@ -30,7 +30,7 @@
 | 软件 | TFTP 服务端软件 | Windows 推荐 Tftpd64（免安装，放行 UDP 69 端口）；macOS/Linux 可用 `dnsmasq` 或 `tftpd` |
 | 固件 1 | `immortalwrt-zte-zx279133-zte_f7005mv3-initramfs.itb` | 内存引导镜像（Initramfs），仅加载到 RAM 运行，用于首次切换大分区与救砖 |
 | 固件 2 | `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin` | 正式持久化系统固件（sysupgrade-tar），包含 kernel 与 squashfs rootfs，写入闪存永久生效 |
-| 固件 3（bootweb 路径） | `immortalwrt-zte-zx279133-zte_f7005mv3-bootweb.bin` | bootweb 网页刷机包：FIT kernel + 独立 dtb + 整块 rootfs.ubi，不能与固件 2 混用 |
+| 固件 3（bootweb 路径） | `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin` 或预构建 `bootweb.bin` | bootweb 网页刷机包：FIT kernel + 独立 dtb + root；root 为裸 squashfs 时由 bootweb 现场生成 UBI，预构建包则直接写 `rootfs.ubi` |
 
 ### ▎ 1.2 必读安全红线（操作前请逐条确认）
 
@@ -252,7 +252,7 @@ zte-ponctl status
 
 - bootweb 已写入 `0x700000`（本次实测 uImage 126136 B，CRC 校验通过）；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
-- 已生成 `bootweb.bin`（与 `sysupgrade.bin` 不同，不能混用）。
+- 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 
 ### ▎ A.2 进入 bootweb
 
@@ -274,9 +274,9 @@ nand read 0x98000000 0x700000 0x100000; bootm 0x98000000 serve
 | `CONTROL` | 恰好 `BOARD=zte_f7005mv3\n` |
 | `kernel` | FIT，≤15 MiB |
 | `dtb` | 8 节点分区表，≤64 KiB |
-| `rootfs.ubi` | `UBI#` 开头、128 KiB PEB 对齐 |
+| `root` / `rootfs.ubi` | 裸 squashfs（标准 `sysupgrade.bin`）或预构建 `UBI#` 容器（128 KiB PEB 对齐） |
 
-`rootfs.ubi` 生成参数：PEB 131072、page 2048、LEB 126976；`rootfs` 静态卷 198 LEB（23.9 MiB），`rootfs_data` 动态卷 1614 LEB（195.4 MiB）。整包末尾必须追加 fwtool 元数据，且 `supported_devices` 不能重复。
+root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 131072、page 2048、LEB 126976；`rootfs` 静态卷按实际大小取整（约 59–60 LEB），`rootfs_data` 动态卷使用剩余空间（预留 42 PEB 坏块余量，首启由 fstools 格式化），约 1752 LEB。整包末尾必须追加 fwtool 元数据，且 `supported_devices` 不能重复。预构建 `rootfs.ubi`（198 LEB/1614 LEB）仍按原方式整块写入。
 
 ### ▎ A.4 网页/API 流程
 

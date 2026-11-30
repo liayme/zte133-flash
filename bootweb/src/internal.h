@@ -14,6 +14,12 @@ int bw_fail(char *, const char *);
 uint32_t bw_be32(const uint8_t *);
 uint32_t bw_le32(const uint8_t *);
 uint32_t bw_crc32_linux(const void *, size_t);
+uint32_t bw_crc32_ubi(const void *, size_t);
+/* Build a complete PEB-aligned UBI stream from a raw squashfs root:
+ * layout volume (rootfs static + empty rootfs_data dynamic) + rootfs PEBs.
+ * The caller writes the stream through the ordinary bad-block-skipping path. */
+int bw_ubi_build(const void *, size_t, uint32_t, void *, size_t, size_t *,
+                 char error[BW_ERROR_SIZE]);
 int bw_hex64(const char *);
 int bw_decimal(const uint8_t *, size_t, uint64_t *);
 /* Single native instance only. Keeps Ethernet/watchdog serviced during large

@@ -70,8 +70,9 @@
 #endif
 /* Only two tables are supported. Counts below are DT nodes, not just writable
  * partitions: D840N has 5 usable partitions plus a read-only u-boot-env node
- * overlapping boot (6 nodes); F7005 has 6 usable partitions plus the "whole
- * flash" aggregate node (7 nodes). Older D840N generations are intentionally
+ * overlapping boot (6 nodes); F7005 has 7 usable partitions (u-boot,
+ * u-boot-env, bootflags, parameter tags, bootweb, kernel, ubi) plus the
+ * "whole flash" aggregate node (8 nodes). Older D840N generations are intentionally
  * not recognised; such a unit must be re-flashed with the current table first. */
 enum bw_layout { BW_LAYOUT_D840N = 0, BW_LAYOUT_F7005 = 1,
                  BW_LAYOUT_COUNT = 2 };
@@ -112,6 +113,11 @@ struct bw_result {
     uint64_t package_bytes;
     char package_sha256[65];
     struct bw_span writes[3];
+    /* A stock sysupgrade.bin carries a raw squashfs "root". When this flag is
+     * set, bw_execute() builds rootfs.ubi in the caller's ubi_work buffer and
+     * writes that instead of writes[0].data_offset. */
+    uint32_t root_generated, reserved0;
+    uint64_t root_source_offset, root_source_length;
 };
 
 /* All offsets below are physical NAND byte offsets. These are NOT raw/OOB
@@ -153,9 +159,13 @@ BW_API uint32_t bw_crc32(const void *, size_t);
 BW_API int bw_validate(const void *package, size_t length, const char *base_hash,
                        uint32_t layout, struct bw_result *, char error[BW_ERROR_SIZE]);
 /* Revalidates the package, rereads the installed base, preflights ALL targets
- * before the first erase, and hashes readback. scratch >= BW_ERASE_SIZE. */
+ * before the first erase, and hashes readback. scratch >= BW_ERASE_SIZE.
+ * ubi_work is only used when validation found a raw squashfs root; it must be
+ * large enough for the generated layout+rootfs PEBs (about root size + 9%).
+ * The generated stream is written through the same bad-block-skipping path. */
 BW_API int bw_execute(const void *, size_t, const char *base_hash, uint32_t layout,
                       const struct bw_port *, void *scratch, size_t scratch_bytes,
+                      void *ubi_work, size_t ubi_work_bytes,
                       char error[BW_ERROR_SIZE]);
 
 /* U-Boot env block at 0x180000 (128 KiB). Check is read-only; repair rewrites

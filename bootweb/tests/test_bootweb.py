@@ -21,7 +21,7 @@ from host.core import Core, EnvStatus, LAYOUTS, Result, Task, ValidationError
 from host.simulator import SparseNand
 from fixtures import (BOARD, F7005_BOARD, F7005_PREFIX, PREFIX, UBI_BOOTARGS, boot,
                       fdt_f7005, fdt_d840nubi, fit, meta, meta_f7005, nand_seed,
-                      nand_seed_f7005, root, sys_parts_f7005, sys_parts_d840nubi,
+                      nand_seed_f7005, root, squashfs, sys_parts_f7005, sys_parts_d840nubi,
                       system, tar, trailer, ubi, uimage)
 
 
@@ -134,7 +134,7 @@ class ValidatorTests(unittest.TestCase):
         # The root member is now a whole UBI container, never a JFFS2 node.
         p = sys_parts_d840nubi()
         p["rootfs.ubi"] = root(0x20007)
-        self.reject(system(p), "PEB-aligned")
+        self.reject(system(p), "root is neither")
 
     def test_fdt_bootargs_and_disabled_ancestors_cannot_override_layout(self):
         old = "console=ttyAMA0,115200n8 root=/dev/mtdblock5 rootfstype=jffs2 ro rootwait"
@@ -168,7 +168,7 @@ class ValidatorTests(unittest.TestCase):
         # rootfs.ubi is mandatory: a missing/empty root member is not a PEB.
         p = sys_parts_d840nubi()
         del p["rootfs.ubi"]
-        self.reject(system(p), "PEB-aligned")
+        self.reject(system(p), "missing archive member")
         for name in ("CONTROL", "kernel", "dtb", "rootfs.ubi"):
             self.reject(system(extras=[(PREFIX + "/" + name, b"X")]), "duplicate")
         for path in ("../outside", "/etc/shadow", PREFIX + "/../CONTROL", "CONTROL", PREFIX + "/script", PREFIX + "//rootfs.ubi"):
@@ -220,8 +220,9 @@ class EngineHarness:
 
     def execute(self, data, nand, layout="d840n-ubi"):
         error, scratch = C.create_string_buffer(192), C.create_string_buffer(0x20000)
+        ubi = C.create_string_buffer(0x1000000)
         rc = self.core.lib.bw_execute(data, len(data), self.core.base_for(layout).encode(), LAYOUTS[layout],
-                                       C.byref(nand.port), scratch, len(scratch), error)
+                                       C.byref(nand.port), scratch, len(scratch), ubi, len(ubi), error)
         self.assertEqual(nand.errors, [])
         return rc, error.value.decode()
 
@@ -306,7 +307,7 @@ class EngineTests(EngineHarness, unittest.TestCase):
         nand = SparseNand(nand_seed(), capabilities=0x27)
         rc, error = self.execute(system(p), nand)
         self.assertNotEqual(rc, 0)
-        self.assertIn("PEB-aligned", error)
+        self.assertIn("missing archive member", error)
         self.assertEqual(nand.events, [])
 
     def test_uboot_packages_are_rejected_without_touching_nand(self):
@@ -476,15 +477,52 @@ class F7005Tests(EngineHarness, unittest.TestCase):
                     "must not carry bootargs")
         self.reject(self.package({"dtb": fdt_f7005(duplicate_whole=True)}), "exactly 8 partitions")
 
+    def test_builds_ubi_from_stock_squashfs_root(self):
+        # A stock sysupgrade.bin root is raw squashfs; execution must build the
+        # same layout ubinize would create and write it through the normal path.
+        p = sys_parts_f7005()
+        raw = squashfs(300000)
+        p["rootfs.ubi"] = raw
+        data = system(p, prefix=F7005_PREFIX)
+        result = self.core.validate(data, layout="f7005")
+        self.assertEqual(result.root_generated, 1)
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        rc, error = self.execute(data, nand, "f7005")
+        self.assertEqual(rc, 0, error)
+        image = nand.read(0x1800000, 0x50000)
+        self.assertEqual(image[0:4], b"UBI#")
+        self.assertEqual(image[0x20000:0x20004], b"UBI#")
+        self.assertEqual(image[0x800:0x804], b"UBI!")
+        self.assertEqual(image[0x20800:0x20804], b"UBI!")
+        vtbl = image[0x1000:0x1000 + 2 * 172]
+        self.assertEqual(struct.unpack_from(">I", vtbl, 0)[0], 3)
+        self.assertEqual(vtbl[16:22], b"rootfs")
+        self.assertEqual(struct.unpack_from(">I", vtbl, 172)[0], 1856 - 2 - 3 - 42)
+        self.assertEqual(vtbl[172 + 16:172 + 27], b"rootfs_data")
+        # First rootfs LEB is PEB 2, whose user data starts at 0x41000.
+        self.assertEqual(nand.read(0x1841000, 8), raw[:8])
+
+    def test_generated_ubi_skips_bad_blocks(self):
+        p = sys_parts_f7005()
+        p["rootfs.ubi"] = squashfs(300000)
+        data = system(p, prefix=F7005_PREFIX)
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        nand.bad.add(0x1800000)
+        rc, error = self.execute(data, nand, "f7005")
+        self.assertEqual(rc, 0, error)
+        self.assertNotIn(("erase", 0x1800000), nand.events)
+        self.assertEqual(nand.read(0x1820000, 4), b"UBI#")
+        self.assertEqual(nand.read(0x1861000, 8), squashfs(300000)[:8])
+
     def test_rejects_non_ubi_or_unaligned_root(self):
         self.reject(self.package({"rootfs.ubi": ubi(0x18000)}), "PEB-aligned")
         bad = bytearray(ubi())
         bad[0:4] = b"XXXX"
-        self.reject(self.package({"rootfs.ubi": bytes(bad)}), "PEB-aligned")
+        self.reject(self.package({"rootfs.ubi": bytes(bad)}), "root is neither")
         self.reject(self.package({"rootfs.ubi": ubi(0x10000)}), "PEB-aligned")
         parts = sys_parts_f7005()
         del parts["rootfs.ubi"]
-        self.reject(system(parts, prefix=F7005_PREFIX), "PEB-aligned")
+        self.reject(system(parts, prefix=F7005_PREFIX), "missing archive member")
 
     def test_rejects_oversized_kernel_or_dtb(self):
         self.reject(self.package({"dtb": fdt_f7005() + b"\0" * 0x10000}), "capacity")
@@ -563,10 +601,10 @@ class Factory217UbiTests(EngineHarness, unittest.TestCase):
         self.reject(self.package({"rootfs.ubi": ubi(0x18000)}), "PEB-aligned")
         bad = bytearray(ubi())
         bad[0:4] = b"XXXX"
-        self.reject(self.package({"rootfs.ubi": bytes(bad)}), "PEB-aligned")
+        self.reject(self.package({"rootfs.ubi": bytes(bad)}), "root is neither")
         parts = sys_parts_d840nubi()
         del parts["rootfs.ubi"]
-        self.reject(system(parts), "PEB-aligned")
+        self.reject(system(parts), "missing archive member")
 
     def test_rejects_oversized_kernel_or_dtb(self):
         # Layout 0's dtb is a full 1 MiB partition (unlike layout 1's 64 KiB slot).
