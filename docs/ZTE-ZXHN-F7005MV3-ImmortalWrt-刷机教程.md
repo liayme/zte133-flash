@@ -8,6 +8,8 @@
 
 ---
 
+> **【推荐路径】** 本文是 TTL + initramfs 的兜底流程。已实机验证的 bootweb 网页刷机（无需 TTL，网页上传 `bootweb.bin`）见文末 **附录 A**；两种方式最终分区完全一致。
+
 ## 第一章 刷机前准备与安全须知
 
 ### ▎ 1.1 软硬件准备清单
@@ -17,7 +19,7 @@
 | 适用设备 | 中国移动 ZTE ZXHN F7005MV3（HW V3.0，vid=5，SoC ZX279133 133s，512 MiB DDR3，SkyHigh 256 MiB SPI-NAND） |
 | 硬件接口 | 1× 2.5GbE（lan1，RTL8221B）+ 3× 1GbE（lan2..lan4）+ 10G XG-PON（Semtech GN28L96/GN28L97B）+ 双 USB 3.0 |
 | 固件版本 | ImmortalWrt（Linux 7.3.4，原生 NPU 线速硬件快转 + NPU-SQM v4 + 原生 PON / OMCI / BOSA 校准栈） |
-| 新分区架构 | 8 节点固定分区：mtd5 bootweb（1 MiB @0x00700000）+ mtd6 kernel（16 MiB @0x00800000）+ mtd7 ubi（232 MiB @0x01800000，可用 Overlay 约 ~214 MiB） |
+| 新分区架构 | 8 节点固定分区：mtd5 bootweb（1 MiB @0x00700000）+ mtd6 kernel（16 MiB @0x00800000）+ mtd7 ubi（232 MiB @0x01800000，rootfs_data 1614 LEB / 195.4 MiB，Overlay 可用约 178.7 MiB） |
 | 默认后台 | 管理地址 `http://192.168.1.1`，SSH / Web 用户名 `root`（首次刷机默认无密码） |
 
 | 类别 | 必备项 | 说明与注意事项 |
@@ -28,6 +30,7 @@
 | 软件 | TFTP 服务端软件 | Windows 推荐 Tftpd64（免安装，放行 UDP 69 端口）；macOS/Linux 可用 `dnsmasq` 或 `tftpd` |
 | 固件 1 | `immortalwrt-zte-zx279133-zte_f7005mv3-initramfs.itb` | 内存引导镜像（Initramfs），仅加载到 RAM 运行，用于首次切换大分区与救砖 |
 | 固件 2 | `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin` | 正式持久化系统固件（sysupgrade-tar），包含 kernel 与 squashfs rootfs，写入闪存永久生效 |
+| 固件 3（bootweb 路径） | `immortalwrt-zte-zx279133-zte_f7005mv3-bootweb.bin` | bootweb 网页刷机包：FIT kernel + 独立 dtb + 整块 rootfs.ubi，不能与固件 2 混用 |
 
 ### ▎ 1.2 必读安全红线（操作前请逐条确认）
 
@@ -53,7 +56,7 @@ F7005MV3 采用 256 MiB（`0x10000000`，擦除块 128 KiB）SkyHigh SPI-NAND �
 | mtd4 | parameter tags | 0x00500000 | 2 MiB (0x00200000) | 只读 | 出厂 TAGH0201（MAC/SN/LOID）与光模块校准文件 |
 | mtd5 | bootweb | 0x00700000 | 1 MiB (0x00100000) | 读写 | bootweb 救援/网页刷机镜像（预留） |
 | mtd6 | kernel | 0x00800000 | 16 MiB (0x01000000) | 读写 | FIT 内核（payload ≤15 MiB；尾部 0x01700000 起为 bootweb 独立 dtb 窗口） |
-| mtd7 | ubi | 0x01800000 | 232 MiB (0x0e800000) | 读写(UBI) | 合并原 kernel1/2(80M) + osgi1/2(100M) + plugin_data(53M)，动态管理 rootfs + rootfs_data（Overlay 约 ~214 MiB） |
+| mtd7 | ubi | 0x01800000 | 232 MiB (0x0e800000) | 读写(UBI) | 合并原 kernel1/2(80M) + osgi1/2(100M) + plugin_data(53M)，rootfs 198 LEB + rootfs_data 1614 LEB（Overlay 可用约 178.7 MiB） |
 
 ---
 
@@ -242,6 +245,66 @@ zte-ponctl status
 完成本次大分区迁移后，以后升级新版 F7005MV3 固件时完全不需要再拆机或进入 U-Boot：直接登录 LuCI 后台「系统 → 备份与升级 → 刷写新的固件」，上传新版 `immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin`（支持勾选保留配置），点击刷写等待自动重启即可。
 
 ---
+
+## 附录 A：bootweb 网页刷机（推荐，已实机验证）
+
+### ▎ A.1 前提
+
+- bootweb 已写入 `0x700000`（本次实测 uImage 126136 B，CRC 校验通过）；
+- 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
+- 已生成 `bootweb.bin`（与 `sysupgrade.bin` 不同，不能混用）。
+
+### ▎ A.2 进入 bootweb
+
+- 上电时按住 Reset 3 秒；
+- 或 U-Boot 下执行：
+
+```text
+nand read 0x98000000 0x700000 0x100000; bootm 0x98000000 serve
+```
+
+> 每次 `serve` 前必须重新 `nand read`。先执行普通 `bootm` 会改写 RAM 中的镜像，再带 `serve` 会报 `Wrong Image Format`。
+
+### ▎ A.3 刷机包格式
+
+目录固定为 `sysupgrade-zte_f7005mv3/`，四个成员：
+
+| 成员 | 要求 |
+| --- | --- |
+| `CONTROL` | 恰好 `BOARD=zte_f7005mv3\n` |
+| `kernel` | FIT，≤15 MiB |
+| `dtb` | 8 节点分区表，≤64 KiB |
+| `rootfs.ubi` | `UBI#` 开头、128 KiB PEB 对齐 |
+
+`rootfs.ubi` 生成参数：PEB 131072、page 2048、LEB 126976；`rootfs` 静态卷 198 LEB（23.9 MiB），`rootfs_data` 动态卷 1614 LEB（195.4 MiB）。整包末尾必须追加 fwtool 元数据，且 `supported_devices` 不能重复。
+
+### ▎ A.4 网页/API 流程
+
+1. `GET /api/state` 取 `token`；
+2. `POST /api/upload`，头带 `X-Bootweb-Token`，body 为整包；必须禁用 `Expect: 100-continue`；
+3. 校验通过状态为 `ready`，返回 `id`、`sha256` 和三步写入计划；
+4. `POST /api/confirm`，body 为 `<id>\n<sha256>\n`；
+5. 轮询 `/api/state` 到 `success`，再 `POST /api/reboot`。
+
+写入顺序固定为 **rootfs.ubi → dtb → kernel**；root 会擦除整个 232 MiB UBI 区，本次实测约 30 秒完成。
+
+### ▎ A.5 实测结果
+
+- 写入三步 `success` 并逐段校验；
+- 重启进入 ImmortalWrt 25.12.1 / Linux 7.3.6；
+- `/proc/mtd` 为 8 节点，mtd5=bootweb、mtd6=kernel、mtd7=ubi；
+- `ubinfo`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
+- bootcmd 为 FIT：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`。
+
+### ▎ A.6 本次遇到的问题
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| `nand erase.part` 报不支持 | 该 U-Boot 未编入 mtdparts 支持；改用裸偏移 `nand erase 0x700000 0x100000` + `nand write 0x98000000 0x700000 0x1ecb8` |
+| `bootm ... serve` 报 Wrong Image Format | 之前执行过普通 `bootm`，RAM 镜像被改写；重新 `nand read` 后再执行 |
+| 上传报 `fwtool CRC mismatch` | bootweb 使用无最终取反的 CRC；用 OpenWrt `fwtool -I <meta.json> <tar>` 追加，不要手工算 zlib |
+| 上传报 `missing/duplicate supported device identifiers` | `append-metadata` 生成了重复设备；去重后再追加 |
+| bootweb 显示 `env needs_repair` | 本次未影响启动；bootcmd 已生效，待后续核对 env 读取口径 |
 
 ## 第八章 常见问题排查与救砖恢复
 

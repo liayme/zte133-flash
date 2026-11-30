@@ -196,7 +196,7 @@ sysupgrade-zte_f7005mv3/
 - `whole-flash@0` 与 `u-boot@0` 节点名不同但 unit-address 相同，是允许的；同一层不能重名。
 - `whole flash`/`u-boot`、`u-boot-env`/`u-boot` 是有意重叠，与设备实际布局一致。
 - 不要添加 `mtdN` 的 `/aliases`；bootweb 明确拒绝带 mtd 别名的 DTB。
-- `/chosen` 只保留 `stdout-path`，**不要**加 `bootargs`（命令行由 U-Boot env 提供）。
+- `/chosen` 只保留 `stdout-path`，**不要**加 `bootargs`（本树命令行由 `CONFIG_CMDLINE_FORCE` 提供，见 4.3）。
 - `ubi` 从 233 MiB 缩为 232 MiB，把 1 MiB 让给 bootweb，总大小不变。
 
 ### 4.2 镜像配方
@@ -287,7 +287,6 @@ TARGET_DEVICES += zte_f7005mv3
 
 ```
 setenv bootcmd 'nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000'
-setenv bootargs 'console=ttyAMA0,115200n8 root=/dev/ubiblock0_0 rootfstype=squashfs ubi.mtd=ubi ubi.block=0,rootfs ro rootwait'
 saveenv
 ```
 
@@ -295,7 +294,9 @@ saveenv
 
 - 第一条读的是 **bootweb**；`bootm` 返回后自动落到第二条读 **FIT kernel**。
 - FIT 内部带 DTB，因此 `bootm 0x82000000` 不需要第三个参数；bootweb 写入的独立 dtb 在 kernel 分区尾部，不影响启动。
-- `bootargs` 必须由 env 提供（DTS `/chosen` 不带 bootargs）。
+- **zte133-openwrt 目标树不需要设置 env `bootargs`**：内核启用 `CONFIG_CMDLINE_FORCE=y`，会忽略 env 的 bootargs；且 `patches-7.3/265-mtd-ubi-auto-rootfs-ubiblock.patch` 会在 `rootfs` 卷 attach 且 `ROOT_DEV == 0` 时自动把 `ubiblock` 设为根设备。若将来关闭 `CMDLINE_FORCE`，再补：
+  `setenv bootargs 'console=ttyAMA0,115200n8 root=/dev/ubiblock0_0 rootfstype=squashfs ubi.mtd=ubi ubi.block=0,rootfs ro rootwait'`
+- DTS `/chosen` 仍只保留 `stdout-path`。
 
 ---
 
@@ -387,3 +388,43 @@ saveenv
 | NAND 几何 | page 2048 B、erase block/PEB 128 KiB、OOB 128 B |
 | 服务地址 | `192.168.9.1:80`，主机 `192.168.9.2/24` |
 | 关键接口 | `GET /api/state`、`POST /api/upload`、`POST /api/confirm`、`POST /api/reboot` |
+
+## 11. 实机验证记录（2026-11-30）
+
+在 ZTE F7005MV3 上完成了一次完整接入，结论如下。
+
+### 11.1 已验证
+
+| 项 | 结果 |
+| --- | --- |
+| bootweb 构建 | raw 126072 B，uImage 126136 B；写入 `0x700000` 后回读 CRC 一致 |
+| 指纹 | `becab8d8baae720bfd80600863f9272bf2431632aa5245935bc27df861539ae0` |
+| 刷机包 | 17,234,181 B，sha256 `3d20c42959b2f727192f8155aa0703aaa5d623d7757982f75179a4f9e0514fda` |
+| 校验 | `/api/state` → `ready`，写入计划 rootfs.ubi/dtb/kernel 正确 |
+| 写入 | `/api/confirm` 后 `success`，3/3 校验通过，耗时约 30 秒 |
+| 启动 | 重启进入 ImmortalWrt 25.12.1 / Linux 7.3.6 |
+| 分区 | mtd5=bootweb、mtd6=kernel、mtd7=ubi，8 节点完全匹配 |
+| UBI | rootfs 198 LEB（23.9 MiB），rootfs_data 1614 LEB（195.4 MiB） |
+| Overlay | `/dev/ubi0_1` 可用 178.7 MiB |
+| 网络 | `pon` 与 `lan1..4` MAC 连续继承 `54:2b:76:8b:0b:ea..ee` |
+
+### 11.2 本次遇到的问题与处理
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| 上传报 `chunked/Expect uploads are unsupported` | curl 对大文件自动加 `Expect: 100-continue`；加 `-H 'Expect:'` |
+| 上传报 `missing/invalid fwtool trailer` | 包尾必须有 fwtool 元数据，用 OpenWrt `fwtool -I` 追加 |
+| 上传报 `fwtool CRC mismatch` | bootweb 使用 `crc_run(...,0xffffffff)`（无最终取反）；不要手工用 zlib 值 |
+| 上传报 `missing/duplicate supported device identifiers` | `append-metadata` 生成重复 `zte,f7005mv3`；去重后再追加 |
+| `nand erase.part` 报不支持 | 该 U-Boot 未编入 mtdparts 支持；用裸偏移 `nand erase/write` |
+| `bootm ... serve` 报 Wrong Image Format | 之前执行过普通 `bootm`，RAM 镜像被改写；重新 `nand read` 后再执行 |
+| `/api/state` 的 `env.needs_repair=true` | 本次未影响启动，bootcmd 已生效；原因待查，暂不要触发 env 修复 |
+| TFTP 69 端口绑定失败 | 普通用户无权限；用 root 或改用非标准端口（需 U-Boot 支持 `tftpdstp`） |
+
+### 11.3 尚未完成
+
+- `bootweb.bin` 仍为手工生成（ubinize + tar + fwtool），尚未并入 `pon-onus.mk` 的 `IMAGES`；
+- 未做断电/擦写中断等异常场景测试；
+- `env.needs_repair` 的 CRC/version 口径需要与本站 U-Boot env 实现核对。
+
+> 命名提醒：本文中的 `bootweb.bin` 指网页刷机包；bootweb 程序本身是 `bootweb-f7005.img`（uImage，写入 `0x700000`），两者不要混用。
