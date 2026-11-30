@@ -192,17 +192,16 @@ typedef void (*bw_do_reset_fn)(void *cmdtp, int flag, int argc,
  * validated-looking range; env repair uses the separate 0x180000 window below,
  * gated by BW_CAP_ENV_REPAIR. */
 #if BW_PLATFORM_F7005
-/* kernel (15 MiB; bootcmd reads up to 0x1700000) and the whole 232 MiB ubi
- * partition starting at 0x1800000 (there is no factory partition any more).
- * The kernel-tail DTB slot was retired, so no separate span is allowed.
- * Everything below 0x800000 --
- * including the stock 2 MiB "parameter tags" window at 0x500000 that holds the
- * optical-port calibration -- is outside every write span. There is no env
- * window: the F7005 env at 0x280000 needs its own template and is never
+/* kernel (16 MiB @0x700000) and the whole 233 MiB ubi partition starting at
+ * 0x1700000 (there is no factory partition any more). Everything below
+ * 0x700000 -- including the stock 2 MiB "others" window at 0x300000 (factory
+ * BootImageNum in its first 4 KiB, bootweb in its last 256 KiB) and the stock
+ * "parameter tags" window at 0x500000 -- is outside every write span. There is
+ * no env window: the F7005 env at 0x280000 needs its own template and is never
  * repaired. */
-#define BW_WRITE_START 0x800000u
+#define BW_WRITE_START 0x700000u
 #define BW_WRITE_END   0x1700000u
-#define BW_ROOT_START  0x1800000u
+#define BW_ROOT_START  0x1700000u
 #define BW_ROOT_END    0x10000000u
 #define BW_ENV_START   0u
 #define BW_ENV_END     0u
@@ -616,7 +615,7 @@ static int bw_f7005_write_page(uint32_t offset, const void *page) {
 #if BW_F7005_WRITE_TEST
 /* The single-block test only touches a block that is already erased, so losing
  * power mid-test cannot destroy data. */
-#define BW_WTEST_START    0xb00000u  /* stock "parameter tags", 4M@0xb00000 */
+#define BW_WTEST_START    0xb00000u  /* kernel window; only an erased block is chosen */
 #define BW_WTEST_END      0xf00000u
 static int bw_all_ff(const uint8_t *p, size_t n) {    while (n--) if (*p++ != 0xff) return 0;
     return 1;

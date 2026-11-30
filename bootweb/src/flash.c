@@ -16,11 +16,11 @@ static int hash_flash(const struct bw_port *p,uint32_t off,uint32_t n,uint8_t *s
 struct region {uint32_t offset,size;};
 /* Everything that must survive a flash operation. Both remaining tables keep a
  * single contiguous boot range: F7005 holds u-boot, the env erase window,
- * others, the stock parameter tags and bootweb below 0x800000; D840N V13
+ * others (including bootweb), the stock parameter tags below 0x700000; D840N V13
  * holds layer2+env and the standalone bootweb below 0x300000. Nothing in
  * either range is writable through a package. */
 static unsigned protected_regions(uint32_t layout,struct region r[4]) {
-    if(layout==BW_LAYOUT_F7005) {r[0].offset=0;r[0].size=0x800000;return 1;}
+    if(layout==BW_LAYOUT_F7005) {r[0].offset=0;r[0].size=0x700000;return 1;}
     r[0].offset=0;r[0].size=0x300000;
     return 1;
 }

@@ -11,10 +11,10 @@
  * all 236 MiB (factory-reset semantics).
  *
  * BW_LAYOUT_F7005:
- *   u-boot 3M@0x0, u-boot-env 128K@0x280000, others 2M@0x300000,
- *   parameter tags 2M@0x500000 (stock optical-port data, never written),
- *   bootweb 1M@0x700000, kernel 16M@0x800000 (bootcmd reads 15 MiB; the
- *   kernel-tail DTB slot was retired), ubi 232M@0x1800000.
+ *   u-boot 3M@0x0 (env at 0x280000), others 2M@0x300000 (stock BootImageNum;
+ *   bootweb lives in its last 256 KiB at 0x4C0000), parameter tags 2M@0x500000
+ *   (stock optical-port data, never written), kernel 16M@0x700000,
+ *   ubi 233M@0x1700000. This matches the third-party 5-partition table.
  * No factory partition: reset runs in userspace, so factory_size 0 makes the
  * service advertise can_factory_restore=false and the page hide those forms.
  * Secure boot validates 0x0..0x280000, so the fingerprint window is the first
@@ -28,7 +28,7 @@ static const struct bw_layout_info table[BW_LAYOUT_COUNT] = {
      BW_BOARD, "SK-D840N", "skyworth,sk-d840n", "rootfs.ubi",
      d840n_devices},
     {BW_LAYOUT_F7005, 0x0u, 0x20000u, BW_BASE_F7005,
-     0u, 0x800000u, 0x1800000u, 0xe800000u, 0, 0,
+     0u, 0x700000u, 0x1700000u, 0xe900000u, 0, 0,
      BW_BOARD_F7005, "ZTE F7005MV3", BW_FDT_F7005, "rootfs.ubi",
      f7005_devices},
 };

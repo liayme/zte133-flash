@@ -12,18 +12,16 @@ BOARD = "skyworth_sk-d840n"
 PREFIX = "sysupgrade-" + BOARD
 F7005_BOARD = "zte_f7005mv3"
 F7005_PREFIX = "sysupgrade-" + F7005_BOARD
-# whole-flash child first, then the rebuilt 7-partition table; DT order is the
-# /dev/mtdN numbering, exactly as zx279133-f7005mv3.dts declares it.  The stock
-# "parameter tags" window (optical-port calibration) sits at its original
-# 0x500000..0x700000 and is read-only; there is no factory partition.
+# whole-flash child first, then the third-party 5-partition table; DT order is
+# the /dev/mtdN numbering, exactly as zx279133-zte-f7005mv3.dts declares it.
+# The env stays at 0x280000 but is not a node; bootweb lives in the last
+# 256 KiB of the read-only "others" window (0x4C0000) and is not a node either.
 F7005_PARTS = [("whole flash", 0x0, 0x10000000, False),
                ("u-boot", 0x0, 0x300000, True),
-               ("u-boot-env", 0x280000, 0x20000, True),
                ("others", 0x300000, 0x200000, True),
                ("parameter tags", 0x500000, 0x200000, True),
-               ("bootweb", 0x700000, 0x100000, False),
-               ("kernel", 0x800000, 0x1000000, False),
-               ("ubi", 0x1800000, 0xe800000, False)]
+               ("kernel", 0x700000, 0x1000000, False),
+               ("ubi", 0x1700000, 0xe900000, False)]
 
 
 def uimage(payload=None, **overrides):

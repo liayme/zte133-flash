@@ -48,16 +48,19 @@ def main():
                              "default stays the unconditional hard stop")
     parser.add_argument("--vendor-write", action="store_true",
                         help="ALSO enable the measured erase/page-write/reset callbacks "
-                             "(BW_VENDOR_WRITE_ENABLE=1; implies --vendor-ram; root+kernel+dtb+env)")
+                             "(BW_VENDOR_WRITE_ENABLE=1; implies --vendor-ram; F7005 root+kernel, "
+                             "D840N root+dtb+kernel+env)")
     parser.add_argument("--f7005", action="store_true",
                         help="select the F7005MV3 (layout 1) platform adapter: base window "
-                             "0x0..0x20000, kernel/dtb/ubi write windows, no env repair")
+                             "0x0..0x20000, kernel/ubi write windows, bootweb in the others "
+                             "tail, no env repair")
     parser.add_argument("--f7005-base", metavar="SHA256", default="",
                         help="expected SHA256 of the F7005 read-only 0x0..0x20000 block "
                              "(implies --f7005). Empty logs the measured value and fails closed")
     parser.add_argument("--f7005-write-test", action="store_true",
                         help="ALSO enable the F7005 erase/page-write path and run a single-block "
-                             "erase/write/verify/erase test inside the stock parameter-tags span "
+                             "erase/write/verify/erase test inside the kernel window, choosing "
+                             "only an already-erased block "
                              "(BW_F7005_WRITE_TEST=1; requires --vendor-ram --f7005)")
     args = parser.parse_args()
     if args.vendor_write:

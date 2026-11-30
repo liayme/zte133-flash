@@ -274,11 +274,11 @@ class NativeServiceTests(unittest.TestCase):
         self.assertFalse(transport.responses[0]["body"]["env"]["known"])
         self.assertEqual(transport.responses[-1]["body"]["state"], "success")
         erases = [off for op, off in transport.nand.events if op == "erase"]
-        self.assertEqual(len(erases), (0xe800000 + 0xf00000) // 0x20000)
-        self.assertGreaterEqual(min(erases), 0x800000)
-        self.assertNotIn(0x1700000, erases)
-        self.assertIn(0x1800000, erases)
-        self.assertEqual(transport.nand.read(0x1800000, 4), b"UBI#")
+        self.assertEqual(len(erases), (0xe900000 + 0x1000000) // 0x20000)
+        self.assertGreaterEqual(min(erases), 0x700000)
+        self.assertNotIn(0x4C0000, erases)
+        self.assertIn(0x1700000, erases)
+        self.assertEqual(transport.nand.read(0x1700000, 4), b"UBI#")
         self.assertEqual(transport.nand.read(0, 0x200000), nand_seed_f7005())
 
     def test_missing_scratch_or_unknown_installed_base_never_listens(self):

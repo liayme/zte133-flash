@@ -155,7 +155,7 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
         r.root_source_offset=m[3].off;
         r.root_source_length=m[3].len;
         if(layout==BW_LAYOUT_F7005) {
-            if(m[1].len>0xf00000||m[3].len>li->root_capacity)
+            if(m[1].len>0x1000000||m[3].len>li->root_capacity)
                 return bw_fail(error,"image exceeds fixed partition capacity");
         } else {
             if(m[1].len>BW_KERNEL_D840N_CAPACITY||m[2].len>0x100000||
@@ -178,10 +178,9 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
         if(bw_fdt_layout(p+m[2].off,m[2].len,layout,error))return -1;
         if(layout==BW_LAYOUT_F7005) {
             /* No on-flash DTB slot: the FIT carries the DTB the kernel boots
-             * with, and the DTB parsed above is only the layout gate. The
-             * kernel window stays at 15 MiB because bootcmd reads 0xf00000. */
+             * with, and the DTB parsed above is only the layout gate. */
             span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
-            span(&r.writes[1],p,m[1],"kernel",0x800000u,0xf00000u);r.count=2;
+            span(&r.writes[1],p,m[1],"kernel",0x700000u,0x1000000u);r.count=2;
         } else {
             /* D840N V13 table: kernel 16 MiB @0x300000, dtb 1 MiB @0x1300000,
              * root (rootfs.ubi container) 236 MiB @0x1400000. D840N's dtb is
