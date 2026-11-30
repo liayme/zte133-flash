@@ -107,11 +107,11 @@ telnet 可用后，继续下面的“快速开始”。
 
 ```text
 nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000;
-nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000
+nand read 0x88000000 0x700000 0x1000000; bootm 0x88000000
 ```
 
 - 第一段把 `bootweb`（256 KiB @`0x4C0000`，others 尾部）读到 `0x93000000` 并执行；不按 Reset 时 bootweb 立即返回，继续下一段；
-- 第二段读 `kernel`（FIT @`0x700000`）到 `0x82000000`，FIT 内含 DTB，`bootm` 不需要额外参数；
+- 第二段读 `kernel`（FIT @`0x700000`）到 `0x88000000`，与内核解压区（`0x80200000` 向上）和 `fdt_high=0x84000000` 隔离，16 MiB 上限时也不会覆盖 FIT 源；FIT 内含 DTB，`bootm` 不需要额外参数；
 - 该 U-Boot 不支持 `||`，只能用 `;` 顺序执行；也不支持 `nand erase.part`（mtdparts 未编入）。
 
 进入 bootweb：

@@ -293,7 +293,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 - 旧布局 `/proc/mtd` 为 8 节点（mtd5=bootweb、mtd6=kernel、mtd7=ubi）；新布局为 5 分区（mtd2=others、mtd4=kernel、mtd5=ubi）；
 - 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局实测 rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB；
-- 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000`。
+- 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x88000000 0x700000 0x1000000; bootm 0x88000000`（kernel 载入地址取 `0x88000000`，避开 `0x80200000` 向上的解压区与 `fdt_high=0x84000000`）。
 - bootweb 移到 `0x93000000`、上传缓冲扩为 120 MiB 后，`/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`；镜像 130,888 B / CRC32 `0x831A0CD6` 写入 `0x4C0000` 并回读一致，设备内 sha256 `20fd2c22…e2f3e91`；旧 1.4.0 包（36,229,421 B，5 节点 DTB）可通过上传校验：`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`（仅验证，未确认写入）。注意其 DTB 没有 `whole flash`，刷入后 `/proc/mtd` 只有 5 行，`mtdrw` 依赖的 `/dev/mtd0` 绝对偏移方式会失效。
 
 ### ▎ A.6 本次遇到的问题
@@ -306,7 +306,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 | 上传报 `missing/duplicate supported device identifiers` | `append-metadata` 生成了重复设备；现版本已容忍完全相同的重复项，无需手工去重 |
 | 上传报 `missing archive member`（缺 `dtb`） | 标准 `sysupgrade.bin` 无 dtb 成员；现版本从 FIT 内嵌 `flat_dt` 提取 |
 | bootweb 显示 `env needs_repair` | 本次未影响启动；bootcmd 已生效，待后续核对 env 读取口径 |
-| `printenv` 中 `bootweb` 仍指向 `0x98000000` | D840N 旧变量，`bootcmd` 不使用；建议改为 `bwsvc` 同值或删除，避免手工 `run bootweb` 误启动 |
+| `printenv` 中 `bootweb` 仍指向 `0x98000000` | 已修正：`bootweb` 改为 `nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000 serve`，并删除重复的 `bwsvc` |
 
 ## 第八章 常见问题排查与救砖恢复
 
