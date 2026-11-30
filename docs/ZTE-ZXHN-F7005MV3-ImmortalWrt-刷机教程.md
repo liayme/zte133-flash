@@ -19,7 +19,7 @@
 | 适用设备 | 中国移动 ZTE ZXHN F7005MV3（HW V3.0，vid=5，SoC ZX279133 133s，512 MiB DDR3，SkyHigh 256 MiB SPI-NAND） |
 | 硬件接口 | 1× 2.5GbE（lan1，RTL8221B）+ 3× 1GbE（lan2..lan4）+ 10G XG-PON（Semtech GN28L96/GN28L97B）+ 双 USB 3.0 |
 | 固件版本 | ImmortalWrt（Linux 7.3.4，原生 NPU 线速硬件快转 + NPU-SQM v4 + 原生 PON / OMCI / BOSA 校准栈） |
-| 新分区架构 | 5 分区固定布局：mtd2 others（2 MiB，尾部 256 KiB 放 bootweb）+ mtd4 kernel（16 MiB @0x00700000）+ mtd5 ubi（233 MiB @0x01700000，rootfs_data 1614 LEB / 195.4 MiB，Overlay 可用约 178.7 MiB） |
+| 新分区架构 | 5 分区固定布局：mtd2 others（2 MiB，尾部 256 KiB 放 bootweb）+ mtd4 kernel（16 MiB @0x00700000）+ mtd5 ubi（233 MiB @0x01700000；现场生成 UBI 实测 rootfs_data 1760 LEB / 213.1 MiB，Overlay 可用约 190.2 MiB） |
 | 默认后台 | 管理地址 `http://192.168.1.1`，SSH / Web 用户名 `root`（首次刷机默认无密码） |
 
 | 类别 | 必备项 | 说明与注意事项 |
@@ -246,7 +246,7 @@ zte-ponctl status
 
 ### ▎ A.1 前提
 
-- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；旧布局的 `0x700000` 实测记录已随 5 分区调整作废，待新布局复核；
+- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 129,256 B，整文件 CRC32 `0xF6E3C0D5`，写入后回读一致；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
 - 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 
@@ -286,13 +286,13 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 
 ### ▎ A.5 实测结果
 
-> 以下为旧 8 分区布局的实测记录；5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）待重新刷机复核。
+> 前半为旧 8 分区布局的实测记录；5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）已于 2026-11-30 实机验证。
 
 - 写入两步 `success` 并逐段校验；
 - 重启进入 ImmortalWrt 25.12.1 / Linux 7.3.6；
 - 旧布局 `/proc/mtd` 为 8 节点（mtd5=bootweb、mtd6=kernel、mtd7=ubi）；新布局为 5 分区（mtd2=others、mtd4=kernel、mtd5=ubi）；
 - 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
-- 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局预计 rootfs_data 1760 LEB；
+- 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局实测 rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB；
 - 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x98000000 0x4c0000 0x40000; bootm 0x98000000; nand read 0x82000000 0x700000 0x1000000; bootm 0x82000000`。
 
 ### ▎ A.6 本次遇到的问题

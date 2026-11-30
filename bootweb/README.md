@@ -19,7 +19,7 @@
 | U-Boot 更新包生成 | 工具已实现；不等于生成了含 bootweb 的可启动 U-Boot |
 | 常驻补丁 / 241 MiB 根分区 | 未实施，必须先通过 RAM 实机验证 |
 | 4 MiB Linux 后备 | 仅实现硬体积检查；现有样本超限，没有划恢复区 |
-| F7005 标准 sysupgrade / 在线生成 UBI | 已实现；旧 8 分区布局已实机验证（裸 squashfs 现场生成 UBI、缺 `dtb` 从 FIT 提取）；5 分区布局（bootweb @`0x4C0000`）待复核 |
+| F7005 标准 sysupgrade / 在线生成 UBI | 已实现；旧 8 分区布局已实机验证；5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）已实机验证，rootfs_data 1760 LEB、overlay 可用 190.2 MiB |
 
 实现按“未知即拒绝”处理。配置文件、上传内容、测试通过结果均不能解锁厂商适配层。
 

@@ -148,7 +148,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 
 > 标准 `sysupgrade.bin` 现在可以直接给 bootweb：root 是裸 squashfs 时，bootweb 会现场生成 UBI 容器；也仍然接受预构建的 `rootfs.ubi`。Linux 侧 `sysupgrade` 行为不变。
 
-旧 8 分区布局的实机结果：`mtd5=bootweb`、`mtd6=kernel`、`mtd7=ubi`；`rootfs_data` 1614 LEB，overlay 可用 178.7 MiB；系统为 ImmortalWrt 25.12.1 / Linux 7.3.6。新 5 分区布局的实测数据待复核。
+旧 8 分区布局的实机结果：`mtd5=bootweb`、`mtd6=kernel`、`mtd7=ubi`；`rootfs_data` 1614 LEB，overlay 可用 178.7 MiB；系统为 ImmortalWrt 25.12.1 / Linux 7.3.6。新 5 分区布局实测：`mtd2=others`、`mtd4=kernel`、`mtd5=ubi`；rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB。
 
 ### 4. 本次接入遇到的问题
 
@@ -273,13 +273,13 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 
 - 旧 8 分区布局：bootweb 写入 `0x700000`、网页服务 `192.168.9.1`、root/kernel 两步写入、FIT 启动、UBI rootfs/rootfs_data、overlay 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs root）在线生成 UBI 后刷写成功（旧布局：rootfs 60 LEB / rootfs_data 1752 LEB，overlay 189.3 MiB）；
+- 5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）实机刷写成功：`/proc/mtd` 为 whole flash + 5 分区，`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB；
 - 缺 `dtb` 成员时从 FIT 内嵌 DTB 提取；分区名已改回原厂 `others`。
 
 旧 telnet 路径已验证：telnet 登录、env 解析与 CRC、`/upgtempfile` 上传、菜单第 1/2 步。
 
 **尚未验证：**
 
-- 新 5 分区布局：bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000` 的实机刷写与启动；
 - 旧 telnet 路径的第 4–6 步（写 kernel2、bootcmd 回退、initramfs 刷机）；
 - bootweb 报 `env needs_repair` 的原因；
 - `bootweb.bin` 的 Makefile 集成（目前手工生成）。

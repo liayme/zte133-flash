@@ -356,7 +356,7 @@ saveenv
 | `wrong system CONTROL board` | 目录名或 CONTROL 不是 `zte_f7005mv3` | 用本文的 `sysupgrade-tar` 配方重新打包 |
 | `wrong metadata board/target` | 元数据 board/target/devices 不匹配 | 由 `append-metadata` 自动生成，不要手改 |
 | `FDT layout mismatch` | 分区 label/offset/size/顺序不符 | 按 4.1 节对齐，不要只改一部分 |
-| `FDT must describe exactly 8 partitions` | 仍是 5 分区表 | 按 4.1 节替换 |
+| `FDT must describe whole flash + 5 partitions` | 仍是旧 8 分区表 | 按 4.1 节替换 |
 | `unexpected mtd alias` | DTS 里有 `mtdN` 别名 | 删除 `/aliases` 中的 mtd 项 |
 | `invalid/truncated uImage size` 或 FIT 被拒 | kernel 既不是合法 uImage 也不是合法 FIT | 确认 magic：`d00dfeed` 为 FIT，需含 `/images` 内联数据和 `/configurations/kernel` 引用 |
 | `rootfs.ubi is not a PEB-aligned UBI image` | 预构建 UBI 未对齐 | 用 4.2 节 `f7005_ubinize` 生成，或直接使用裸 squashfs root |
@@ -445,14 +445,14 @@ bootweb 现在同时接受两种 root：
 | `supported_devices` 重复 | 完全相同的重复项已容忍；缺失或冲突仍拒绝 |
 | 确认页 rootfs 长度 | 生成模式下显示实际生成长度（此前显示 0） |
 | 分区名 `bootflags` → `others` | DTS 与 bootweb 内置表均已改为原厂名 `others`；不再接受旧标签，旧包需重新构建 |
-| kernel 尾部 dtb 槽位 | 写入与启动探测均已移除：F7005 写入计划变为 `rootfs.ubi → kernel` 两步（D840N 仍为三步），布局由编译期固定；dtb 仍从成员或 FIT 提取并做布局校验。需重新编译/刷入 bootweb 后生效，待实机复核 |
-| 5 分区布局 | bootweb 移入 others 尾部 `0x4C0000`，kernel 下移到 `0x700000`，ubi 扩为 233 MiB；DTS/bootweb 校验/写窗口/bootcmd 均已同步。`0x4C0000..0x500000` 实测全 `0xFF`，others 分区坏块数 0。**待实机复核** |
+| kernel 尾部 dtb 槽位 | 写入与启动探测均已移除：F7005 写入计划变为 `rootfs.ubi → kernel` 两步（D840N 仍为三步），布局由编译期固定；dtb 仍从成员或 FIT 提取并做布局校验。已随 5 分区布局实机验证 |
+| 5 分区布局 | bootweb 移入 others 尾部 `0x4C0000`，kernel 下移到 `0x700000`，ubi 扩为 233 MiB；DTS/bootweb 校验/写窗口/bootcmd 均已同步。`0x4C0000..0x500000` 实测全 `0xFF`，others 分区坏块数 0。**已实机验证**：rootfs_data 1760 LEB，overlay 可用 190.2 MiB |
 
 分区改名后，建议同步更新 U-Boot 环境中的 `mtdparts`（仅保持环境一致，内核以 DTB 为准）；`/proc/mtd` 中 mtd2 将显示 `others`，不再有独立的 u-boot-env/bootweb 节点。旧固件的 DTB 仍是 `bootflags`，新 bootweb 会拒收，需重新构建后再刷。
 
 > 命名提醒：本文中的 `bootweb.bin` 指网页刷机包；bootweb 程序本身是 `bootweb-f7005.img`（uImage，写入 others 尾部 `0x4C0000`），两者不要混用。
 
-### 11.6 5 分区迁移顺序（待执行）
+### 11.6 5 分区迁移顺序（2026-11-30 已执行）
 
 1. 重编固件（DTS 已改为 5 分区）和 bootweb 镜像；
 2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 129,256 B = `0x1F8E8`，sha256 `7bb1fd3e…d8e64475`，整文件 CRC32 `0xF6E3C0D5`）：
@@ -463,3 +463,5 @@ bootweb 现在同时接受两种 root：
 6. 重启进入 Linux，核对 `/proc/mtd` 为 5 分区、`rootfs_data` 约 1760 LEB。
 
 注意：第 3 步之后 `0x700000` 不再是启动入口；在第 5 步完成前 Linux 无法启动是预期行为，不要断电。
+
+实测结果：bootweb 129,256 B / CRC32 `0xF6E3C0D5` 写入 `0x4C0000` 并回读一致；新 `sysupgrade.bin`（14,817,581 B / sha256 `5d07fb42…b5863c49`）上传后确认页显示 `rootfs.ubi 8,126,464 B → kernel 7,248,916 B`，写入 `2/2 success`；重启后 `/proc/mtd` 为 whole flash + 5 分区，`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB。
