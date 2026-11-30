@@ -10,7 +10,7 @@ F7005MV3 telnet + mtdrw 简单工具
   write  <off> <远端> mtdrw write /dev/mtd0（需 --erase 先擦）
   read   <off> <len>  读回并打印 md5
   write-initramfs <本地> 上传并写入 kernel2 槽 0x3F00000（40MiB）
-  write-kernel    <本地> 上传并写入 kernel 槽 0x700000（16MiB）
+  write-kernel    <本地> 上传并写入 kernel 槽 0x800000（16MiB）
 
 它不会：
   * 改 U-Boot 环境变量（bootcmd / mtdparts）——需 U-Boot 控制台；
@@ -394,9 +394,9 @@ def cmd_write_initramfs(args, t, ip, port):
 
 @with_dev
 def cmd_write_kernel(args, t, ip, port):
-    need_ttl(args, "即将把 kernel 写入 0x700000（16MiB）")
+    need_ttl(args, "即将把 kernel 写入 0x800000（16MiB）")
     upload(t, ip, port, args.local, "/upgtempfile/kernel.bin")
-    write_range(t, 0x700000, "/upgtempfile/kernel.bin", Path(args.local).stat().st_size, True)
+    write_range(t, 0x800000, "/upgtempfile/kernel.bin", Path(args.local).stat().st_size, True)
 
 
 if __name__ == "__main__":

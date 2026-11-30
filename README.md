@@ -74,15 +74,18 @@ telnet 可用后，继续下面的“快速开始”。
 
 | 偏移 | 大小 | 原厂 | 最终 ImmortalWrt |
 | --- | --- | --- | --- |
-| `0x0000000` | 3 MiB | u-boot | u-boot（保留） |
-| `0x0300000` | 2 MiB | others | others（保留） |
-| `0x0500000` | 2 MiB | parameter tags | parameter tags（保留） |
-| `0x0700000` | 16 MiB | wlan / usercfg / middle | kernel |
-| `0x1700000` | 233 MiB | kernel1 / rootfs1 / kernel2 / rootfs2 | ubi（rootfs + overlay） |
+| `0x0000000` | 256 MiB | 整片 NAND | whole flash（只读视图） |
+| `0x0000000` | 3 MiB | u-boot | u-boot（保留，只读） |
+| `0x0280000` | 128 KiB | u-boot 尾部 | u-boot-env（只读） |
+| `0x0300000` | 2 MiB | others | bootflags（保留，只读） |
+| `0x0500000` | 2 MiB | parameter tags | parameter tags（保留，只读） |
+| `0x0700000` | 1 MiB | wlan 前段 | bootweb |
+| `0x0800000` | 16 MiB | wlan 余段 / usercfg / middle / kernel1 前 1 MiB | kernel |
+| `0x1800000` | 232 MiB | kernel1 余段 / kernel2 / osgi / plugin_data | ubi（rootfs + overlay） |
 
-`/proc/mtd` 中 `mtd0` 是整片 256 MiB，`mtd1` 是 u-boot，`mtd2` 是 others，`mtd3` 是 parameter tags。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
+`/proc/mtd` 中 `mtd0` 是整片 256 MiB 只读视图，`mtd1` u-boot，`mtd2` u-boot-env，`mtd3` bootflags，`mtd4` parameter tags，`mtd5` bootweb，`mtd6` kernel，`mtd7` ubi。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
 
-原厂没有 `mtdparts`，启动靠 `bootcmd=zxboot`；新内核的 DTB 使用固定分区，因此必须先把内核放到 `0x700000`、UBI 放到 `0x1700000`。
+原厂没有 `mtdparts`，启动靠 `bootcmd=zxboot`；新内核的 DTB 使用固定分区，因此必须先把内核放到 `0x800000`、UBI 放到 `0x1800000`。
 
 ### 2. 为什么要先引导 initramfs
 
@@ -97,7 +100,7 @@ telnet 可用后，继续下面的“快速开始”。
 目标：第一次重启进 initramfs；`sysupgrade` 写完正式 kernel 后，同一条 `bootcmd` 能直接进正式系统，不需要二次改 env。
 
 ```text
-mtd read spi-nand0 0x88000000 0x700000 0x1000000; bootm 0x88000000#config-1; mtd read spi-nand0 0x88000000 0x3f00000 0x2800000; bootm 0x88000000#config-1; zxboot
+mtd read spi-nand0 0x88000000 0x800000 0x1000000; bootm 0x88000000#config-1; mtd read spi-nand0 0x88000000 0x3f00000 0x2800000; bootm 0x88000000#config-1; zxboot
 ```
 
 - `;` 顺序执行：`bootm` 成功不会返回，失败才继续下一段；
@@ -113,7 +116,7 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 
 ### 4. 单向窗口
 
-`ubiformat /dev/mtd4` 会同时擦掉原厂 `kernel1/rootfs1/kernel2/rootfs2`。执行到这一步后，失败只能靠 TTL/编程器和事先备份恢复。
+`ubiformat /dev/mtd7`（`0x1800000..0x10000000`，232 MiB）会同时擦掉原厂 `kernel1/rootfs1/kernel2/rootfs2` 及 osgi1/osgi2/plugin_data。执行到这一步后，失败只能靠 TTL/编程器和事先备份恢复。
 
 ## 前置条件
 
