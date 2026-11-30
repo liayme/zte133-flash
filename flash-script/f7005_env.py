@@ -35,10 +35,10 @@ ENV_SIZE = 0x20000
 DATA_SIZE = ENV_SIZE - 4
 
 DEFAULT_BOOTCMD = (
-    "mtd read spi-nand0 0x88000000 0x800000 0x1000000; "
-    "bootm 0x88000000#config-1; "
-    "mtd read spi-nand0 0x88000000 0x3f00000 0x2800000; "
-    "bootm 0x88000000#config-1; zxboot"
+    "nand read 0x98000000 0x700000 0x100000; "
+    "bootm 0x98000000; "
+    "nand read 0x82000000 0x800000 0xf00000; "
+    "bootm 0x82000000"
 )
 
 
