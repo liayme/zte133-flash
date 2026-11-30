@@ -119,7 +119,7 @@ sysupgrade-zte_f7005mv3/
 | root | 裸 squashfs | 设备端现场生成 UBI；预构建 UBI 原样写入 | 无冲突 |
 | env | `bootcmd` 直接读 kernel | 必须先 bootweb 再 kernel | 需改 `bootcmd` |
 
-bootweb 仍然“闭着眼睛按偏移写”，布局校验逐项比对 label/offset/size/read-only/顺序；只是表现在是 5 分区：`whole flash + u-boot + others + parameter tags + kernel + ubi`（whole flash 是只读视图，不单独计数）。
+bootweb 仍然“闭着眼睛按偏移写”，布局校验逐项比对 label/offset/size/read-only/顺序；只是表现在是 5 分区：`whole flash + u-boot + others + parameter tags + kernel + ubi`（whole flash 是供绝对偏移访问的整片视图，可读写，不单独计数）。
 
 ---
 

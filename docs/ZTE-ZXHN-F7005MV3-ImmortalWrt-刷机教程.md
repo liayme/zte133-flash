@@ -49,7 +49,7 @@ F7005MV3 采用 256 MiB（`0x10000000`，擦除块 128 KiB）SkyHigh SPI-NAND �
 
 | 新 MTD | 分区名 | 起始偏移 | 大小（十六进制） | 属性 | 合并来源与用途 |
 | --- | --- | --- | --- | --- | --- |
-| mtd0 | whole flash | 0x00000000 | 256 MiB (0x10000000) | 只读视图 | 覆盖整片 NAND，供按绝对偏移访问（与其它节点重叠） |
+| mtd0 | whole flash | 0x00000000 | 256 MiB (0x10000000) | 整片视图（可读写） | 覆盖整片 NAND，供 `mtdrw`/`dd` 按绝对偏移访问（与其它节点重叠） |
 | mtd1 | u-boot | 0x00000000 | 3 MiB (0x00300000) | 只读 | 原厂 133s 加密 U-Boot、BL31；env 在 `0x280000`，不单独建节点 |
 | mtd2 | others | 0x00300000 | 2 MiB (0x00200000) | 只读 | 原厂 BootImageNum；前 4 KiB 原厂数据，尾部 256 KiB 放 bootweb |
 | mtd3 | parameter tags | 0x00500000 | 2 MiB (0x00200000) | 只读 | 出厂 TAGH0201（MAC/SN/LOID）与光模块校准文件 |

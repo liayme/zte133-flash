@@ -88,14 +88,14 @@ telnet 可用后，继续下面的“快速开始”。
 
 | 偏移 | 大小 | 原厂 | 最终 ImmortalWrt（5 分区） |
 | --- | --- | --- | --- |
-| `0x0000000` | 256 MiB | 整片 NAND | whole flash（只读视图） |
+| `0x0000000` | 256 MiB | 整片 NAND | whole flash（整片视图，可读写） |
 | `0x0000000` | 3 MiB | u-boot | u-boot（保留，只读；env 在 `0x280000`，不单独建节点） |
 | `0x0300000` | 2 MiB | others | others（只读；前 4 KiB 原厂数据，尾部 256 KiB 放 bootweb） |
 | `0x0500000` | 2 MiB | parameter tags | parameter tags（保留，只读） |
 | `0x0700000` | 16 MiB | wlan 余段 / usercfg / middle / kernel1 前段 | kernel |
 | `0x1700000` | 233 MiB | kernel1 余段 / kernel2 / osgi / plugin_data | ubi（rootfs + overlay） |
 
-`/proc/mtd` 中 `mtd0` 是整片 256 MiB 只读视图，`mtd1` u-boot，`mtd2` others，`mtd3` parameter tags，`mtd4` kernel，`mtd5` ubi。bootweb 不再单独暴露，位于 others 尾部 `0x4C0000..0x500000`。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
+`/proc/mtd` 中 `mtd0` 是整片 256 MiB 视图（可读写，供 `mtdrw`/`dd` 按绝对偏移访问），`mtd1` u-boot，`mtd2` others，`mtd3` parameter tags，`mtd4` kernel，`mtd5` ubi。bootweb 不再单独暴露，位于 others 尾部 `0x4C0000..0x500000`。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
 
 > 2026-11-30 起 mtd3 label 由临时名 `bootflags` 改为原厂 `others`；bootweb 只接受 `others`，旧包需重新构建。
 
