@@ -22,6 +22,7 @@ flash-script/       bootstrap / TTL 兜底脚本
   f7005_env.py      U-Boot env 读写工具
   f7005_mtdrw.py    telnet/SSH + mtdrw 底层工具（bootstrap / 兜底）
   zteonu_telnet.py  开启/固化 telnet（设备未开启 telnet 时用）
+  aes_ecb.py        纯 Python AES-ECB，供 zteonu_telnet.py 使用
   tftp_server.py    极简 TFTP 服务端（U-Boot tftpboot 用）
 mtdrw/              板上使用的 mtdrw 二进制及说明
 ```
@@ -49,12 +50,7 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 
 如果设备还没有 telnet，可以先用 `flash-script/zteonu_telnet.py` 通过 ONU 的 Web/工厂模式接口开启。它支持只开临时 telnet，也可以固化（`--solidify restart`，不重启设备）。
 
-依赖 AES：
-
-```bash
-cd flash-script
-python3 -m pip install pycryptodome
-```
+`zteonu_telnet.py` 内置纯 Python AES-ECB（`aes_ecb.py`），只依赖 Python 标准库，不需要再安装 pycryptodome。
 
 常用命令（账号密码和设备 MAC 换成你自己的）：
 
@@ -69,8 +65,14 @@ python3 zteonu_telnet.py --ip 192.168.1.1 \
     --user <Web管理员账号> --pass '<Web管理员密码>' \
     --mac <ONU MAC> --adapt --solidify restart
 
-# 图形界面（可选）
-python3 zteonu_telnet.py serve --listen 127.0.0.1:8088
+# 不带参数：启动图形界面（默认 0.0.0.0:8088，无鉴权，仅可信局域网）
+python3 zteonu_telnet.py
+
+# 显式启动图形界面
+python3 zteonu_telnet.py serve
+
+# 用默认参数尝试开启临时 telnet（192.168.1.1，telecomadmin/nE7jA%5m）
+python3 zteonu_telnet.py telnet
 ```
 
 说明：
