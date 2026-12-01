@@ -3,7 +3,10 @@
 """F7005MV3 一次性 bootstrap 菜单（安装 bootweb）
 
 前提：telnet root/Zte521 可用，设备处于原厂或 bootweb 缺失状态。
-作用：自检 → 备份 env/指纹 → 写 bootweb 到 others 尾部 0x4C0000 → 写 env 引导参数 → 重启进 bootweb。
+作用：自检 → 备份 env/指纹 → 写 bootweb 到 others 尾部 0x4C0000 →
+写 env 引导参数 → 重启进 bootweb。
+原厂 / OpenWrt 6 分区走 whole flash；OpenWrt 5 分区走 kexec 临时诊断内核，
+不需要先升级到 6 分区。
 
 日常刷机不再用本菜单：进入 bootweb 后，在浏览器打开
   http://192.168.9.1 上传刷机包即可。
@@ -23,6 +26,7 @@ from f7005_env import (
     BOOTCMD_BOOTSTRAP, BOOTWEB_VAR, ENV_OFF, Dev, build_env,
     read_env_block, write_env_block,
 )
+from f7005_kexec import install_5p
 from f7005_mtdrw import (
     BACK, find_mtd, md5, mtd_rows, mtd_writable, require_whole, sha256, upload,
     whole_flash, write_range,
@@ -54,6 +58,7 @@ class State:
     whole_writable: bool = False
     bootweb_same: bool = False
     bootweb_img: Path | None = None
+    kexec: bool = False
 
 
 S = State()
@@ -114,6 +119,8 @@ def wait_port(host, port, timeout):
 def require_installable():
     if S.kind in ("stock", "openwrt6") and S.whole_writable:
         return True
+    if S.kind == "openwrt5":
+        return True
     print("!! 当前环境不能安装 bootweb：请先执行第 1 步，"
           "或按提示自行升级到 6 分区固件")
     return False
@@ -143,42 +150,51 @@ def step1():
         print(f"系统: {'OpenWrt' if is_openwrt else '原厂/未知'}")
 
         whole = whole_flash(d.t)
+        others = find_mtd(d.t, "others")
+        uboot = find_mtd(d.t, "u-boot")
         if not whole:
-            if is_openwrt:
+            if is_openwrt and others and uboot:
                 S.kind = "openwrt5"
+                S.kexec = True
+                S.whole_writable = False
                 print("\n检测到 OpenWrt 5 分区（/proc/mtd 无 whole flash）。")
-                print("本菜单不执行升级。请先在 OpenWrt 内自行 sysupgrade 到带 whole flash 的")
-                print("6 分区固件，重启后重新运行本菜单。")
+                print("将使用 kexec 临时内核写入 bootweb/env，不需要升级到 6 分区。")
+                print(f"u-boot: {uboot['dev']}   others: {others['dev']}")
+                boot_dev, boot_off = others["dev"], 0x1C0000
+                ub_dev, ub_off = uboot["dev"], 0
             else:
                 S.kind = "unknown"
                 print("\n!! 没有 `whole flash`，且不是 OpenWrt；请走 TTL/U-Boot 控制台。")
-            return
-
-        S.kind = "openwrt6" if is_openwrt else "stock"
-        S.whole_writable = mtd_writable(d.t, whole["dev"])
-        print(f"whole flash: {whole['dev']}  可写={'yes' if S.whole_writable else 'NO'}")
-        others = find_mtd(d.t, "others")
-        print(f"others     : {others['dev'] if others else '未找到'}")
-        if not S.whole_writable:
-            print("!! whole flash 不可写，无法从 Linux 写 bootweb/env；请走 U-Boot 控制台")
-            return
+                return
+        else:
+            S.kind = "openwrt6" if is_openwrt else "stock"
+            S.whole_writable = mtd_writable(d.t, whole["dev"])
+            print(f"whole flash: {whole['dev']}  可写={'yes' if S.whole_writable else 'NO'}")
+            print(f"others     : {others['dev'] if others else '未找到'}")
+            if not S.whole_writable:
+                print("!! whole flash 不可写，无法从 Linux 写 bootweb/env；请走 U-Boot 控制台")
+                return
+            boot_dev, boot_off = whole["dev"], BOOTWEB_OFF
+            ub_dev, ub_off = whole["dev"], 0
 
         img_size = S.bootweb_img.stat().st_size if S.bootweb_img else 0
-        head_cmd = f"head -c {img_size} /tmp/bw_chk.bin | md5sum; " if img_size else ""
         out = d.t.run(
-            f"/tmp/mtdrw read {whole['dev']} {BOOTWEB_OFF:#x} {BOOTWEB_LEN:#x} "
-            f"/tmp/bw_chk.bin; md5sum /tmp/bw_chk.bin; {head_cmd}"
+            f"/tmp/mtdrw read {boot_dev} {boot_off:#x} {BOOTWEB_LEN:#x} "
+            f"/tmp/bw_chk.bin; md5sum /tmp/bw_chk.bin; "
             f"rm -f /tmp/bw_chk.bin", 120)
-        digests = re.findall(r"[0-9a-f]{32}", out)
-        region_md5 = digests[0] if digests else ""
-        head_md5 = digests[1] if len(digests) > 1 else ""
+        m = re.search(r"[0-9a-f]{32}", out)
+        region_md5 = m.group(0) if m else ""
+        expected_md5 = ""
+        if S.bootweb_img and img_size:
+            expected_md5 = hashlib.md5(
+                S.bootweb_img.read_bytes().ljust(BOOTWEB_LEN, b"\xff")).hexdigest()
         S.blank = bool(region_md5 and region_md5 == BLANK_MD5)
-        S.bootweb_same = bool(S.bootweb_img and head_md5 == md5(S.bootweb_img))
-        print(f"bootweb 区 0x{BOOTWEB_OFF:x}..0x{BOOTWEB_OFF + BOOTWEB_LEN:x}: "
+        S.bootweb_same = bool(expected_md5 and region_md5 == expected_md5)
+        print(f"bootweb 区 0x{boot_off:x}..0x{boot_off + BOOTWEB_LEN:x}: "
               f"{'已是当前镜像' if S.bootweb_same else ('全 0xFF' if S.blank else '其他数据')}")
 
         out = d.t.run(
-            f"/tmp/mtdrw read {whole['dev']} 0x0 0x20000 /tmp/fp.bin; "
+            f"/tmp/mtdrw read {ub_dev} {ub_off:#x} 0x20000 /tmp/fp.bin; "
             f"sha256sum /tmp/fp.bin; rm -f /tmp/fp.bin", 120)
         m = re.search(r"[0-9a-f]{64}", out)
         fp = m.group(0) if m else "?"
@@ -207,9 +223,17 @@ def step2():
         bak.write_bytes(blob)
         print(f"env 已备份: {bak}  md5={md5(bak)}")
 
-        whole = require_whole(d.t)
+        if S.kind == "openwrt5":
+            uboot = find_mtd(d.t, "u-boot")
+            if not uboot:
+                print("!! 找不到 u-boot MTD 节点")
+                return
+            ub_dev, ub_len = uboot["dev"], min(uboot["size"], 0x300000)
+        else:
+            whole = require_whole(d.t)
+            ub_dev, ub_len = whole["dev"], 0x300000
         out = d.t.run(
-            f"/tmp/mtdrw read {whole['dev']} 0x0 0x300000 /tmp/uboot.bin; "
+            f"/tmp/mtdrw read {ub_dev} 0x0 {ub_len:#x} /tmp/uboot.bin; "
             f"md5sum /tmp/uboot.bin; rm -f /tmp/uboot.bin", 120)
         m = re.search(r"[0-9a-f]{32}", out)
         print("u-boot 3 MiB 指纹:", m.group(0) if m else "?")
@@ -235,7 +259,7 @@ def step3():
     p = S.bootweb_img or ask_path("bootweb 镜像（uImage）", None)
     if not p:
         return
-    if S.bootweb_same and p == S.bootweb_img:
+    if S.bootweb_same and p == S.bootweb_img and S.kind != "openwrt5":
         print("bootweb 区已是当前镜像，跳过写入。")
         S.bootweb = True
         return
@@ -261,6 +285,18 @@ def step3():
     if not confirm(f"擦除 0x{BOOTWEB_OFF:x} 起 256 KiB，并写入 {p.name}"):
         return
 
+    if S.kind == "openwrt5":
+        d = Dev()
+        try:
+            install_5p(d, p)
+            S.bootweb = True
+            S.env = True
+            print("kexec 安装流程已触发：initramfs 会写入 bootweb 和 env 并回读校验。")
+            print("设备重启后请继续第 5 步进入 bootweb。")
+        finally:
+            d.close()
+        return
+
     d = Dev()
     try:
         dev = require_whole(d.t, for_write=True)["dev"]
@@ -278,6 +314,12 @@ def step3():
 def step4():
     print("\n== 4 写 env 引导参数 ==")
     if not require_installable():
+        return
+    if S.kind == "openwrt5":
+        if S.env:
+            print("5 分区：env 已由第 3 步的 kexec 流程写入，无需重复。")
+        else:
+            print("5 分区：请先执行第 3 步；kexec 流程会同时写 bootweb 和 env。")
         return
     if not S.bootweb:
         print("!! 本会话未记录第 3 步完成；请确认 bootweb 已写入")
@@ -397,7 +439,7 @@ def menu():
     while True:
         print("\n" + "-" * 48)
         print(f"环境: {S.kind or '未检测'}  "
-              f"whole flash: {'可写' if S.whole_writable else '不可写/无'}")
+              f"{'kexec 写入' if S.kind == 'openwrt5' else ('whole flash: ' + ('可写' if S.whole_writable else '不可写/无'))}")
         print(f" [1] 自检/巡检        [{mark(S.probed)}]")
         print(f" [2] 备份 env/指纹     [{mark(S.backed_up)}]")
         print(f" [3] 写 bootweb        [{mark(S.bootweb)}]")

@@ -5,7 +5,7 @@
 目前分三层：
 
 1. **bootweb 网页刷机（日常主路径，已实机验证）**：U-Boot 先进入 bootweb，电脑访问 `192.168.9.1` 上传刷机包，由 bootweb 写入 rootfs/kernel。
-2. **telnet/SSH bootstrap（一次性，未完成真机验证）**：原厂用 telnet、OpenWrt 6 分区用 SSH，写 bootweb 到 others 尾部并更新 `bootcmd`；OpenWrt 5 分区只提示用户自行升级。
+2. **telnet/SSH bootstrap（一次性，未完成真机验证）**：原厂用 telnet、OpenWrt 6 分区用 SSH，写 bootweb 到 others 尾部并更新 `bootcmd`；OpenWrt 5 分区通过 `kexec` 临时诊断内核写入，不需要先升级到 6 分区。
 3. **TTL + initramfs（兜底）**：bootweb/env/kernel 出问题时，按教程用 TFTP initramfs 救砖。
 
 三层最终都是 `kernel 16 MiB + ubi 233 MiB`；失败路径仍需要 TTL 救砖，所以“免拆”指正常流程，不是零风险。
@@ -200,20 +200,20 @@ python3 f7005_menu.py
 启动先选 `[1] 原厂 telnet` 或 `[2] OpenWrt SSH`，第 1 步自动检测：
 
 - 原厂 / OpenWrt 6 分区（有可写 `whole flash`）：进入下面的安装步骤；
-- OpenWrt 5 分区（无 `whole flash`）：只打印升级提示，**不写任何分区**，请用户自行 `sysupgrade` 到 6 分区固件后重跑菜单。
+- OpenWrt 5 分区（无 `whole flash`）：使用 `kexec-kit/Image-diag` 临时启动 7.3.6 内核，忽略 DTB 的 `read-only`，由 initramfs 写入 bootweb/env；**不需要升级到 6 分区**。诊断内核只用于安装流程，不能作为日常固件。
 
 | 步骤 | 内容 | 说明 |
 | --- | --- | --- |
 | 1 | 自检 / 巡检 | 检查本地镜像、`/proc/mtd`、`whole flash`、5/6 分区、others 尾部、U-Boot 指纹 |
 | 2 | 备份 env / 指纹 | 备份到 `back/env.orig.<时间>.bin`，计算 u-boot 3 MiB 指纹；选择 `1`（已有全片备份）或 `2`（接受风险） |
-| 3 | 写 bootweb | 擦 `0x4C0000` 起 256 KiB，写入 `bootweb-f7005-ubi.img`，回读 md5 |
-| 4 | 写 env 引导参数 | 写 `bootcmd`（bootweb-first + kernel + `zxboot` 兜底）与 `bootweb` 变量，回读校验 |
+| 3 | 写 bootweb | 6 分区擦 `0x4C0000` 起 256 KiB 后写入；5 分区走 kexec，同时写 bootweb 和 env，并回读校验 |
+| 4 | 写 env 引导参数 | 6 分区写 `bootcmd`（bootweb-first + kernel + `zxboot` 兜底）与 `bootweb` 变量；5 分区已由第 3 步完成 |
 | 5 | 重启进 bootweb | 设备重启、LAN 灯亮起时按住 Reset 3-4 秒；电脑设 `192.168.9.2/24`，等待 `192.168.9.1:80` |
 
 注意事项：
 
 - bootweb 镜像绑定本机 U-Boot 指纹（flash `0x0..0x20000` 的 SHA256）；不一致时第 1 步报 `MISMATCH`，需按本机指纹重新编译。
-- 需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（旧 1.4.0）没有该节点，菜单只提示自行升级，不执行 `sysupgrade`；其他没有该节点的环境走 U-Boot 控制台。
+- OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（旧 1.4.0）没有该节点，改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
 - bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂；原厂和 OpenWrt 6 分区使用同一份 `bootcmd`。
 - 第 5 步检测 `192.168.9.1:80` 需要本机同时有 `192.168.9.x` 地址；没有则设好 IP 后用浏览器打开 `http://192.168.9.1` 验证。
 - OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；密码登录需 `export F7005_SSH_PASS=...` 并安装 `sshpass`，不会把密码写进脚本。
@@ -224,7 +224,15 @@ python3 f7005_menu.py
 ### f7005_menu.py
 
 一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH，自动区分 5/6 分区。
-旧的 kernel2 / 40 MiB initramfs 步骤已移除。
+旧的 kernel2 / 40 MiB initramfs 步骤已移除。5 分区在第 3 步自动调用
+`f7005_kexec.py`，同时写 bootweb 和 env。
+
+### f7005_kexec.py
+
+OpenWrt 5 分区专用：读取当前 env，生成未压缩 initramfs，上传
+`kexec-kit/Image-diag`（7.3.6 诊断内核）并通过 `kexec_file_load` 启动，
+由 initramfs 写 `mtd0@0x280000` 和 `mtd1@0x1c0000`，回读校验后重启。
+`Image-diag` 只用于安装，禁止作为日常固件发布。
 
 ### f7005_mtdrw.py
 

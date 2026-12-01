@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] f7005: diagnostic kernel ignores MTD read-only
+
+Only for the 5-partition kexec install path.  Never ship this kernel:
+it makes u-boot/others/parameter tags writable so the initramfs can
+write the env block (mtd0 @0x280000) and bootweb (mtd1 @0x1c0000).
+
+diff --git a/drivers/mtd/parsers/ofpart_core.c b/drivers/mtd/parsers/ofpart_core.c
+--- a/drivers/mtd/parsers/ofpart_core.c
++++ b/drivers/mtd/parsers/ofpart_core.c
+@@ -168,8 +168,16 @@ static int parse_fixed_partitions(struct mtd_info *master,
+ 		parts[i].name = partname;
+ 
+-		if (of_property_read_bool(pp, "read-only"))
+-			parts[i].mask_flags |= MTD_WRITEABLE;
++		if (of_property_read_bool(pp, "read-only")) {
++			/*
++			 * F7005-DIAG: diagnostic kernel only.  The vendor 5-partition
++			 * DTB marks u-boot/others read-only; the kexec initramfs needs
++			 * to write env (mtd0) and bootweb (mtd1) before rebooting back
++			 * to the stock kernel.  Never ship this kernel.
++			 */
++			pr_warn("F7005-DIAG: ignoring read-only for %pOF\n", pp);
++		}
+ 
+ 		if (of_property_read_bool(pp, "lock"))
+ 			parts[i].mask_flags |= MTD_POWERUP_LOCK;

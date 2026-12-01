@@ -12,8 +12,8 @@ F7005MV3 telnet + mtdrw 简单工具
 
 MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
   * 绝对偏移操作需要 `whole flash`（0x10000000）节点可写；
-  * 没有 whole flash 的 DTB（例如旧 1.4.0 包）无法按绝对偏移写，
-    请改用 U-Boot 控制台或重新刷含 whole flash 的固件。
+  * 没有 whole flash 的旧 1.4.0 5 分区，改用 `f7005_menu.py` 的 kexec
+    诊断内核路径（`f7005_kexec.py`），不要直接擦写 mtd0/mtd1。
 
 它不会：
   * 改 U-Boot 环境变量（bootcmd / mtdparts）——用 f7005_env.py；

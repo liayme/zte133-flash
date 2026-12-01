@@ -38,6 +38,7 @@
 
 1. **严禁连接 TTL 的 VCC 供电针脚**：USB-TTL 模块只需连接 TX、RX、GND 三根线，主板由原装电源适配器供电。误接 3.3V/5V VCC 极易烧毁串口芯片或主板。
 2. **严禁擦写前三个原厂只读分区**：`u-boot (0x00000000)` 含 133s 加密启动链与 U-Boot 环境变量；`others (0x00300000)` 含 U-Boot 启动元数据；`parameter tags (0x00500000)` 含本机唯一出厂 MAC/SN/LOID 及光模块校准表 `bob_GN28L96_gpon.bin`。这三个分区在系统中已标为只读，切勿强行解锁擦写。
+   - 唯一例外是 `flash-script/f7005_menu.py` 的 bootstrap：它只按固定偏移写 env 块（`0x280000`，128 KiB）和 others 尾部 bootweb 区（`0x4C0000`，256 KiB），不擦整分区；5 分区旧固件通过 kexec 临时诊断内核完成同样两段写入，写完立即重启回原系统。
 3. **先备份原厂分区，了解回退边界**：本教程会合并回收原厂 wlan / usercfg / middle / kernel1 / kernel2 分区以换取 249 MiB 超大空间。刷入后无法直接用 `zxboot` 切回原厂系统；若以后需要还原原厂，需通过原厂完整分区备份刷回并恢复 `bootcmd=zxboot`。
 4. **旧版 8M+145M ImmortalWrt 升级注意**：若您此前已刷入旧分区版（0x06700000），严禁在旧系统内直接执行 `sysupgrade`！必须先按本教程更新 U-Boot 环境变量并 TFTP 引导新版 `initramfs.itb` 完成一次性分区切换。
 

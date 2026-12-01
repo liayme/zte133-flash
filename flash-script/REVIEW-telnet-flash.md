@@ -1,6 +1,6 @@
 # F7005MV3 刷机方案评审（bootweb 主路径 + telnet/SSH bootstrap）
 
-结论：**日常刷机改走 bootweb；bootstrap 原厂用 telnet、OpenWrt 6 分区用 SSH；OpenWrt 5 分区只提示用户自行升级。**
+结论：**日常刷机改走 bootweb；bootstrap 原厂用 telnet、OpenWrt 6 分区用 SSH；OpenWrt 5 分区用 kexec 临时诊断内核写入，不需要先升级到 6 分区。**
 bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，首次安装仍需要一条 Linux 通道或 U-Boot 控制台。
 
 ---
@@ -48,8 +48,9 @@ bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，�
 写 env 的独立命令：`python3 f7005_env.py set-bootcmd --bootstrap --write --i-have-ttl`；
 OpenWrt 下加 `--transport ssh`。
 
-OpenWrt 5 分区（无 `whole flash`）：菜单只打印“请自行 sysupgrade 到 6 分区固件”，
-不执行升级、不写任何分区。用户升级并重启后重跑菜单即可。
+OpenWrt 5 分区（无 `whole flash`）：第 3 步自动走 `f7005_kexec.py`，用
+`kexec-kit/Image-diag` 临时内核把 `mtd0/mtd1` 变可写，由 initramfs 同时写
+bootweb 和 env，然后重启回原系统；不需要先升级到 6 分区。
 
 ### C. TTL 兜底
 
@@ -71,12 +72,12 @@ TTL → U-Boot → 改 `bootcmd`/`mtdparts` → TFTP `initramfs.itb` → `ubifor
 ## 四、风险
 
 1. **不能通用分发 bootweb 镜像**：指纹逐机绑定，必须先读 `0x0..0x20000` 的 SHA256，再决定是否可写；不一致时 bootstrap 菜单会拦截。
-2. **bootstrap 仍不是免拆**：OpenWrt 5 分区只能由用户自行升级到 6 分区；其他没有 `whole flash` 可写节点的情况只能 U-Boot 控制台/TTL。
+2. **bootstrap 不是完全免拆**：OpenWrt 5 分区已支持 kexec 诊断内核写入；只有 kexec 也失败、或环境不是 OpenWrt/原厂时，才需要 U-Boot 控制台/TTL。
 3. **env 单副本**：写坏只能 TTL；写前备份、写后回读 md5 + bootcmd/bootweb 双重校验。
 4. **bootcmd 兜底**：bootstrap 统一保留 `; zxboot`，减少环境分支。
 5. **bootweb 写 root 会整段擦 233 MiB UBI**：等价恢复出厂，配置不保留。
 6. **静态网段**：`192.168.9.0/24` 需手工设电脑 IP；脚本只提示，不改主机网络。
-7. **MTD 编号不固定**：脚本按 `/proc/mtd` 的 label 解析，不再依赖 `/dev/mtd0/1` 编号；无 `whole flash` 的 DTB 只能只读或走控制台。
+7. **MTD 编号不固定**：脚本按 `/proc/mtd` 的 label 解析，不再依赖 `/dev/mtd0/1` 编号；无 `whole flash` 的 5 分区走 `f7005_kexec.py`，其他无 whole flash 的环境才走 U-Boot 控制台。
 
 ---
 
