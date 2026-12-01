@@ -179,7 +179,7 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 - bootstrap：
   - 原厂：telnet 已开启（未开启时先看“开启 telnet”一节），`root / Zte521`（脚本内置）；
   - OpenWrt 6 分区：SSH 可用，建议先 `ssh-copy-id root@192.168.1.1`；没有密钥时会交互提示输入密码（需 `sshpass`，或系统有 `setsid` 时走 OpenSSH askpass），也可 `export F7005_SSH_PASS=...`；
-  - 非默认地址/端口/用户：优先读 `flash-script/.env`（`F7005_TRANSPORT`、`F7005_HOST`、`F7005_SSH_PORT`、`F7005_SSH_USER`），也可用环境变量覆盖；
+  - 首次运行会自动创建 `flash-script/.env`，可配置 `F7005_HOST`、`F7005_SSH_PORT`、`F7005_SSH_USER`；连接方式仍由菜单每次询问，避免固定为 SSH 后无法回到 telnet；
   - 首次密码登录成功后，密码会缓存到内存并写回 `.env`（权限 `0600`，已被 gitignore），后续不再重复提问；`.env` 是明文密码文件，不要提交或外传；
   - 主机与设备同在 `192.168.1.0/24`；
 - Python 3.10+；

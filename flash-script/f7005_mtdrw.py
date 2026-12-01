@@ -48,6 +48,22 @@ STAGE = WORK / "stage"
 ENV_FILE = Path(__file__).resolve().parent / ".env"
 
 
+def ensure_env_file():
+    """首次运行时创建 .env 默认配置；不包含连接方式，菜单每次都会询问。"""
+    if ENV_FILE.exists():
+        return
+    try:
+        ENV_FILE.write_text(
+            "# F7005MV3 刷机脚本本地配置（已被 .gitignore 忽略）\n"
+            f"F7005_HOST={DEV}\n"
+            "F7005_SSH_PORT=22\n"
+            "F7005_SSH_USER=root\n"
+            "F7005_SSH_PASS=\n")
+        os.chmod(ENV_FILE, 0o600)
+    except OSError:
+        pass
+
+
 def load_env_file():
     """读取 flash-script/.env；真实环境变量优先。"""
     if not ENV_FILE.exists():
@@ -78,6 +94,7 @@ def save_env(key, value):
     os.chmod(ENV_FILE, 0o600)
 
 
+ensure_env_file()
 load_env_file()
 _SSH_PASS_CACHE = None
 MTDRW = Path(os.environ.get("F7005_MTDRW", Path(__file__).resolve().parent.parent / "mtdrw" / "mtdrw"))
