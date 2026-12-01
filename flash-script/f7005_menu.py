@@ -129,12 +129,11 @@ def require_installable():
 def step1():
     print("\n== 1 自检 / 巡检 ==")
     img = find_one(["bootweb-f7005-ubi.img", "bootweb-f7005*.img", "bootweb*.img"])
-    pkg = find_one(["*-squashfs-sysupgrade.bin", "*-bootweb.bin"])
-    for name, p in (("bootweb", img), ("刷机包", pkg)):
-        if p and p.is_file():
-            print(f"{name:8s} {p.name}  {p.stat().st_size} B  sha256={sha256(p)[:16]}...")
-        else:
-            print(f"{name:8s} 未找到")
+    if img and img.is_file():
+        print(f"bootweb  {img.name}  {img.stat().st_size} B  "
+              f"sha256={sha256(img)[:16]}...")
+    else:
+        print("bootweb  未找到")
     S.bootweb_img = img if img and img.is_file() else None
 
     d = Dev()
