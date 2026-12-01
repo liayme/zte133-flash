@@ -29,6 +29,7 @@ MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
 """
 
 import argparse
+import getpass
 import hashlib
 import os
 import re
@@ -131,7 +132,7 @@ class Telnet:
 
 
 class Ssh:
-    """系统 ssh 客户端；密钥优先，F7005_SSH_PASS + sshpass 作为密码回退。"""
+    """系统 ssh 客户端；密钥优先，失败后交互提示密码（sshpass 或 askpass）。"""
 
     name = "ssh"
 
@@ -141,8 +142,8 @@ class Ssh:
         self.user = user
         self.passwd = os.environ.get("F7005_SSH_PASS")
         self.sshpass = shutil.which("sshpass")
-        if self.passwd and not self.sshpass:
-            sys.exit("设置了 F7005_SSH_PASS，但系统没有 sshpass；请安装 sshpass 或改用密钥")
+        self.askpass = None
+        self.askpass_capable = bool(shutil.which("setsid"))
         self.base = [
             "ssh", "-p", str(port),
             "-o", "ConnectTimeout=8",
@@ -151,12 +152,32 @@ class Ssh:
         ]
         self.env = os.environ.copy()
         if self.passwd:
-            self.env["SSHPASS"] = self.passwd
-        else:
-            self.base += ["-o", "BatchMode=yes"]
+            self._set_password(self.passwd)
+
+    def _set_password(self, pw):
+        self.passwd = pw
+        self.env["SSHPASS"] = pw
+        self.env["F7005_SSH_PASS"] = pw
+        if self.sshpass:
+            return
+        if not self.askpass:
+            WORK.mkdir(parents=True, exist_ok=True)
+            p = WORK / "ssh-askpass.sh"
+            p.write_text('#!/bin/sh\nprintf "%s\\n" "$F7005_SSH_PASS"\n')
+            p.chmod(0o700)
+            self.askpass = p
+        self.env["SSH_ASKPASS"] = str(self.askpass)
+        self.env["SSH_ASKPASS_REQUIRE"] = "force"
+        self.env.setdefault("DISPLAY", ":0")
 
     def _argv(self, cmd):
-        head = ([self.sshpass, "-e"] if self.passwd else []) + self.base
+        if self.passwd:
+            if self.sshpass:
+                head = [self.sshpass, "-e"] + self.base
+            else:
+                head = ["setsid", "-w"] + self.base
+        else:
+            head = self.base + ["-o", "BatchMode=yes"]
         return head + [f"{self.user}@{self.host}", cmd]
 
     def login(self):
@@ -165,10 +186,29 @@ class Ssh:
             return
         if "__NO_SSH_CLIENT__" in out:
             sys.exit("找不到 ssh 客户端；请安装 OpenSSH")
+        if (self.sshpass or self.askpass_capable) and sys.stdin.isatty() \
+                and "Permission denied" in out:
+            for _ in range(3):
+                try:
+                    pw = getpass.getpass(
+                        f"{self.user}@{self.host} 密码（留空取消）: ")
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                if not pw:
+                    break
+                self._set_password(pw)
+                out = self.run("echo __SSH_OK__", 15)
+                if "__SSH_OK__" in out:
+                    return
+                if "Permission denied" not in out:
+                    break
+            self.passwd = None
         sys.exit(
             f"SSH {self.user}@{self.host}:{self.port} 连接失败：{out.strip()[:300]}\n"
             f"        配置密钥：ssh-copy-id -p {self.port} {self.user}@{self.host}\n"
-            "        或密码登录：export F7005_SSH_PASS=... 并安装 sshpass")
+            "        或安装 sshpass / setsid 后重新运行，菜单会提示输入密码\n"
+            "        （也可 export F7005_SSH_PASS=... 非交互传入）")
 
     def run(self, cmd, timeout=60):
         try:
@@ -187,7 +227,12 @@ class Ssh:
             pass
 
     def close(self):
-        pass
+        if self.askpass:
+            try:
+                self.askpass.unlink()
+            except OSError:
+                pass
+            self.askpass = None
 
 
 def connect(kind="telnet", host=DEV, ssh_port=None, ssh_user="root"):

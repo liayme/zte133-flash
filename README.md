@@ -178,7 +178,7 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 - 日常刷机：电脑设为 `192.168.9.2/24`，能访问 bootweb 的 `192.168.9.1`；
 - bootstrap：
   - 原厂：telnet 已开启（未开启时先看“开启 telnet”一节），`root / Zte521`（脚本内置）；
-  - OpenWrt 6 分区：SSH 可用，建议先 `ssh-copy-id root@192.168.1.1`；密码登录需 `export F7005_SSH_PASS=...` 并安装 `sshpass`；
+  - OpenWrt 6 分区：SSH 可用，建议先 `ssh-copy-id root@192.168.1.1`；没有密钥时会交互提示输入密码（需 `sshpass`，或系统有 `setsid` 时走 OpenSSH askpass），也可 `export F7005_SSH_PASS=...`；
   - 非默认地址/端口/用户：`F7005_HOST`、`F7005_SSH_PORT`、`F7005_SSH_USER`；
   - 主机与设备同在 `192.168.1.0/24`；
 - Python 3.10+；
@@ -216,7 +216,7 @@ python3 f7005_menu.py
 - OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（旧 1.4.0）没有该节点，改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
 - bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂；原厂和 OpenWrt 6 分区使用同一份 `bootcmd`。
 - 第 5 步检测 `192.168.9.1:80` 需要本机同时有 `192.168.9.x` 地址；没有则设好 IP 后用浏览器打开 `http://192.168.9.1` 验证。
-- OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；密码登录需 `export F7005_SSH_PASS=...` 并安装 `sshpass`，不会把密码写进脚本。
+- OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；没有密钥时菜单会交互提示密码（`sshpass` 或 OpenSSH askpass），也支持 `export F7005_SSH_PASS=...`，不会把密码写进脚本。
 - env 是单副本，写坏只能 TTL；失败兜底仍是 TTL + TFTP initramfs，见教程第三至六章。
 
 ## 命令行工具
@@ -306,7 +306,7 @@ bootweb 网页上传路径已实机验证：浏览器选择标准 `sysupgrade.bi
 
 **尚未验证：**
 
-- OpenWrt SSH 通道（密钥 / `sshpass`）尚未实机验证；
+- OpenWrt SSH 通道（密钥优先，密码交互提示 / `F7005_SSH_PASS` 回退）尚未完整实机验证；
 - 新 bootstrap 菜单的写 bootweb、写 env、Reset 入口（第 1/3/4/5 步）尚未实机跑通，原厂和 OpenWrt 6 分区都未验证；
 - bootweb 报 `env needs_repair` 的原因；
 - `bootweb.bin` 的 Makefile 集成（目前手工生成）。
@@ -319,7 +319,7 @@ bootweb 网页上传路径已实机验证：浏览器选择标准 `sysupgrade.bi
 2. env 单副本 128 KiB，写坏只能 TTL。
 3. `ubiformat` 后原厂 kernel1/2 被擦除，没有全片备份就无法软件回退。
 4. 光猫属于运营商资产，拆机/刷机可能影响保修、PON 认证和业务下发，请自行确认合规性。
-5. 脚本内仍硬编码原厂 telnet 密码 `Zte521`；OpenWrt SSH 不保存密码，密码只从 `F7005_SSH_PASS` 读取。
+5. 脚本内仍硬编码原厂 telnet 密码 `Zte521`；OpenWrt SSH 不保存密码，优先密钥，没有密钥时用 `getpass` 交互读取（或 `F7005_SSH_PASS`），密码不会写入文件。
 
 ## 相关文档
 
