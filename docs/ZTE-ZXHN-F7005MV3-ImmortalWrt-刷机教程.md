@@ -247,7 +247,7 @@ zte-ponctl status
 
 ### ▎ A.1 前提
 
-- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 135,144 B（`0x20fe8`），整文件 CRC32 `0x80582DDC`，写入后回读一致；
+- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；当前镜像 136,384 B（`0x214c0`），整文件 CRC32 `0x72ebdb2a`，写入后回读一致；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
 - 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 

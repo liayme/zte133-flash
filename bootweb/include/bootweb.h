@@ -11,6 +11,8 @@
 #endif
 
 #define BW_BOARD "skyworth_sk-d840n"
+/* Displayed on the recovery page and /api/state; bump for every test build. */
+#define BW_VERSION "2026.12.01"
 /* F7005MV3: no vendor stage2 window (secure boot owns 0x0..0x280000), UBI root
  * and a completely different partition table (layout 1). Kept as separate
  * constants so the D840N builds cannot drift. */

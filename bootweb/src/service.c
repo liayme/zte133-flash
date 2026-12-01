@@ -62,7 +62,8 @@ static void state(struct server *s,int fd,int code) {
      * default: an F7005 build used to claim skyworth_sk-d840n here, which made
      * the page display the wrong model and would reject its own packages. */
     li=bw_layout_info(s->task.layout);
-    append(&o,"{\"board\":\"");append(&o,li?li->board:BW_BOARD);
+    append(&o,"{\"version\":\"");append(&o,BW_VERSION);
+    append(&o,"\",\"board\":\"");append(&o,li?li->board:BW_BOARD);
     append(&o,"\",\"model\":\"");append(&o,li?li->model:BW_BOARD);
     append(&o,"\",\"mode\":\"native\",\"notice\":\"");
     if(!s->base_known)
