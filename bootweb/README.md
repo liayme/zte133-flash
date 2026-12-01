@@ -49,6 +49,17 @@ if ($LASTEXITCODE -ne 0) { throw '构建失败' }
 
 `verify.py` 将跳过测试视为失败，退出码 0 只表示离线检查通过。报告中的所有硬件验收与可刷标志仍为 `false`。
 
+### 构建 F7005 刷入镜像（Linux）
+
+```bash
+cd bootweb
+python3 tools/build.py --vendor-ram --vendor-write --f7005 \
+    --f7005-base <设备 0x0..0x20000 的 sha256>
+python3 tools/mk_f7005_img.py
+```
+
+`mk_f7005_img.py` 读取 `.build/bootweb-write-f7005.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：131,392 B（`0x20140`）、整文件 CRC32 `0x29FDD188`、sha256 `de1181ed…999cea2`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
+
 ## 本机页面预览
 
 ```powershell
