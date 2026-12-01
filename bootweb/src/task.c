@@ -17,10 +17,14 @@ int bw_task_feed(struct bw_task *t,const void *p,size_t n) {
     bw_copy(t->buffer+t->received,p,n);t->received+=n;return 0;
 }
 int bw_task_finish(struct bw_task *t) {
+    const struct bw_layout_info *li;
     if(t->state!=BW_RECEIVING)return bw_fail(t->error,"upload is not receiving");
     if(t->received!=t->expected) {t->state=BW_FAILED;return bw_fail(t->error,"truncated upload; nothing erased");}
     t->state=BW_VALIDATING;
-    if(bw_validate(t->buffer,t->received,t->base,t->layout,&t->result,t->error)) {t->state=BW_FAILED;return -1;}
+    li=bw_layout_info(t->layout);
+    /* The entry gate already classified the installed base and the page shows
+     * any warning; upload validation only checks the package and layout. */
+    if(!li||bw_validate_runtime(t->buffer,t->received,t->layout,&t->result,t->error)) {t->state=BW_FAILED;return -1;}
     t->state=BW_READY;return 0;
 }
 int bw_task_confirm(struct bw_task *t,uint64_t id,const char *hash,const char *token) {

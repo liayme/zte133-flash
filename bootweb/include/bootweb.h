@@ -36,6 +36,11 @@
 #define BW_BASE_F7005 ""
 #endif
 #endif
+/* F7005 boards in the field use at least these two U-Boot builds. Keep one
+ * bootweb image usable on both; a base outside the whitelist still starts the
+ * service, but the page shows a warning and the user decides whether to flash. */
+#define BW_BASE_F7005_N19 "becab8d8baae720bfd80600863f9272bf2431632aa5245935bc27df861539ae0"
+#define BW_BASE_F7005_N22 "8b8a9c40d6a3834b01900cb551d4c5194e27b226f6a9fb6ed9dee474ae7b4940"
 #define BW_FLASH_SIZE 0x10000000u
 #define BW_ERASE_SIZE 0x20000u
 #define BW_PAGE_SIZE 0x800u

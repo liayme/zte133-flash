@@ -118,7 +118,7 @@ static void span(struct bw_span *s,const uint8_t *p,struct member m,const char *
     bw_zero(s,sizeof(*s));s->data_offset=m.off;s->length=m.len;s->offset=off;s->capacity=cap;
     bw_copy(s->name,name,length(name)+1);bw_sha256(p+m.off,m.len,s->sha256);
 }
-int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct bw_result *out,char error[BW_ERROR_SIZE]) {
+static int validate(const void *v,size_t n,const char *base,uint32_t layout,struct bw_result *out,char error[BW_ERROR_SIZE],int check_base) {
     const uint8_t *p=v;struct member m[4];struct bw_result r;size_t end=n;int system;
     const struct bw_layout_info *li;char dir[64],control[40];
     if(error)error[0]=0;
@@ -126,7 +126,7 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
     bw_zero(out,sizeof(*out));bw_zero(m,sizeof(m));bw_zero(&r,sizeof(r));
     li=bw_layout_info(layout);
     if(!li)return bw_fail(error,"unsupported partition layout id");
-    if(!base||!bw_hex64(base)||!li->base_sha256[0]||!bw_string(base,li->base_sha256))
+    if(check_base&&(!base||!bw_hex64(base)||!li->base_sha256[0]||!bw_string(base,li->base_sha256)))
         return bw_fail(error,"unknown/unadapted installed U-Boot code base");
     if(n<1536||n>BW_MAX_UPLOAD)return bw_fail(error,"upload length outside fixed limits");
     dirname(dir,li->board);
@@ -200,4 +200,13 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
         }
     }
     bw_sha256(p,n,r.package_sha256);bw_copy(out,&r,sizeof(r));return 0;
+}
+int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct bw_result *out,char error[BW_ERROR_SIZE]) {
+    return validate(v,n,base,layout,out,error,1);
+}
+/* Runtime upload/confirm path: the U-Boot fingerprint was already classified at
+ * the entry gate and shown on the page, so package validation only checks the
+ * package structure and target layout. */
+int bw_validate_runtime(const void *v,size_t n,uint32_t layout,struct bw_result *out,char error[BW_ERROR_SIZE]) {
+    return validate(v,n,0,layout,out,error,0);
 }

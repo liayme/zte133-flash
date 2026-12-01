@@ -14,6 +14,7 @@ struct server {
     uint32_t done,total;
     struct bw_env_status env;
     uint32_t env_known;
+    uint32_t base_known;
 };
 struct output {char data[3072];size_t n;int overflow;};
 static void append(struct output *o,const char *s) {
@@ -63,8 +64,12 @@ static void state(struct server *s,int fd,int code) {
     li=bw_layout_info(s->task.layout);
     append(&o,"{\"board\":\"");append(&o,li?li->board:BW_BOARD);
     append(&o,"\",\"model\":\"");append(&o,li?li->model:BW_BOARD);
-    append(&o,"\",\"mode\":\"native\",\"notice\":\"\",\"base\":\"");
-    append(&o,s->task.base);append(&o,"\",\"layout\":\"");append(&o,layouts[s->task.layout]);
+    append(&o,"\",\"mode\":\"native\",\"notice\":\"");
+    if(!s->base_known)
+        append(&o,"U-Boot 指纹不在已知白名单（N19/N22），继续刷机有风险，请自行判断");
+    append(&o,"\",\"fingerprint_known\":");
+    append(&o,s->base_known?"true":"false");
+    append(&o,",\"base\":\"");append(&o,s->task.base);append(&o,"\",\"layout\":\"");append(&o,layouts[s->task.layout]);
     append(&o,"\",\"token\":\"");append(&o,s->task.token);append(&o,"\",\"state\":\"");append(&o,states[s->task.state]);
     append(&o,"\",\"id\":\"");number(&o,s->task.id);append(&o,"\",\"error\":\"");append(&o,s->task.error);
     append(&o,"\",\"phase\":\"");append(&o,s->phase);append(&o,"\",\"done\":");number(&o,s->done);append(&o,",\"total\":");number(&o,s->total);
@@ -198,9 +203,12 @@ int bw_serve(struct bw_platform *p) {
          p->poll(p->context);if(p->nand.read(p->nand.context,off,p->scratch,BW_ERASE_SIZE))return -1;
          bw_hash_add(&h,p->scratch,BW_ERASE_SIZE);
      }bw_hash_end(&h,base);}
-    if(!bw_string(base,li->base_sha256))return -1;
-    if(bw_task_init(&s.task,p->upload,p->upload_capacity,base,p->layout,p->token))return -1;
-    s.writer.context=&s;s.writer.capabilities=p->nand.capabilities;s.writer.is_bad=bad;s.writer.read=read_nand;
+    /* F7005: N19 and N22 share one image. An unknown base still starts the
+     * service, but state() exposes a warning and the user decides whether to
+     * flash. Other layouts keep the original fail-closed check. */
+    s.base_known=(uint32_t)bw_base_known(p->layout,base);
+    if(!s.base_known&&p->layout!=BW_LAYOUT_F7005)return -1;
+    if(bw_task_init(&s.task,p->upload,p->upload_capacity,base,p->layout,p->token))return -1;    s.writer.context=&s;s.writer.capabilities=p->nand.capabilities;s.writer.is_bad=bad;s.writer.read=read_nand;
     s.writer.erase=erase;s.writer.write_page=write_page;s.writer.verify_boot=verify_boot;s.writer.watchdog=watchdog;s.writer.progress=report_progress;
     bw_zero(&s.env,sizeof(s.env));s.env.needs_repair=1;
     /* The F7005 env is a standard CRC block at 0x280000 without envver. Check

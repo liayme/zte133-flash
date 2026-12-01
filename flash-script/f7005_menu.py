@@ -33,11 +33,13 @@ FW_DIR = BASE.parent / "out"
 BOOTWEB_OFF = 0x4C0000
 BOOTWEB_LEN = 0x40000
 BLANK_MD5 = hashlib.md5(b"\xff" * BOOTWEB_LEN).hexdigest()
-# bootweb 编译进镜像的 F7005 U-Boot 指纹（flash 0x0..0x20000 的 SHA256）。
+# bootweb 已内置 N19/N22 白名单；未知指纹仍放行，但页面会显示 warn。
 # 逐机编译的镜像请用 F7005_BASE_SHA256 覆盖。
-F7005_BASE = os.environ.get(
-    "F7005_BASE_SHA256",
-    "becab8d8baae720bfd80600863f9272bf2431632aa5245935bc27df861539ae0")
+F7005_BASES = tuple(x for x in (
+    os.environ.get("F7005_BASE_SHA256", ""),
+    "becab8d8baae720bfd80600863f9272bf2431632aa5245935bc27df861539ae0",  # N19
+    "8b8a9c40d6a3834b01900cb551d4c5194e27b226f6a9fb6ed9dee474ae7b4940",  # N22
+) if x)
 
 
 @dataclass
@@ -180,10 +182,10 @@ def step1():
             f"sha256sum /tmp/fp.bin; rm -f /tmp/fp.bin", 120)
         m = re.search(r"[0-9a-f]{64}", out)
         fp = m.group(0) if m else "?"
-        S.fp_ok = fp == F7005_BASE
+        S.fp_ok = fp in F7005_BASES
         print(f"U-Boot 指纹 0x0..0x20000: {fp}")
-        print(f"bootweb 期望指纹        : {F7005_BASE}  "
-              f"{'OK' if S.fp_ok else 'MISMATCH（该镜像不会启动）'}")
+        print(f"bootweb 已知指纹          : {', '.join(x[:8] + '...' for x in F7005_BASES)}  "
+              f"{'OK' if S.fp_ok else 'UNKNOWN（bootweb 会放行并在页面显示 warn）'}")
         S.probed = True
     finally:
         d.close()
@@ -249,12 +251,12 @@ def step3():
         return
     if not S.blank:
         print("!! bootweb 区不是全 0xFF，可能已有其他数据。")
-        if input("确认覆盖请输入 OVERWRITE: ").strip() != "OVERWRITE":
+        if input("确认覆盖请输入 YES: ").strip() != "YES":
             return
     if not S.fp_ok:
-        print("!! 设备 U-Boot 指纹与镜像期望值不一致，bootweb 大概率拒绝启动。")
-        print("   需要按本机指纹重新编译 bootweb，或确认镜像来源。")
-        if input("确认继续请输入 MISMATCH: ").strip() != "MISMATCH":
+        print("!! 设备 U-Boot 指纹不在已知白名单（N19/N22）。")
+        print("   bootweb 仍会放行，但页面会显示 warn；是否继续由你判断。")
+        if input("确认继续请输入 UNKNOWN: ").strip() != "UNKNOWN":
             return
     if not confirm(f"擦除 0x{BOOTWEB_OFF:x} 起 256 KiB，并写入 {p.name}"):
         return

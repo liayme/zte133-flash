@@ -34,6 +34,13 @@ int bw_ubi_plan_init(struct bw_ubi_plan *, const void *, size_t, uint32_t,
                      size_t *, char error[BW_ERROR_SIZE]);
 void bw_ubi_plan_peb(const struct bw_ubi_plan *, uint32_t, void *);
 int bw_hex64(const char *);
+/* True when base is in the known whitelist for this layout. F7005 accepts the
+ * field U-Boot builds N19 and N22; other layouts keep the single build base. */
+int bw_base_known(uint32_t layout, const char *base);
+/* Package validation without the U-Boot fingerprint gate; runtime uses this
+ * after the entry gate has already classified the installed base. */
+int bw_validate_runtime(const void *, size_t, uint32_t, struct bw_result *,
+                        char error[BW_ERROR_SIZE]);
 int bw_decimal(const uint8_t *, size_t, uint64_t *);
 /* Single native instance only. Keeps Ethernet/watchdog serviced during large
  * CRC/hash operations; callback MUST NOT reenter the validator/writer. */

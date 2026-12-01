@@ -54,7 +54,7 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
     if(!li)return bw_fail(error,"unsupported partition layout id");
     if(!(p->capabilities&BW_CAP_NATIVE_LAYOUT))
         return bw_fail(error,"native layout gate is locked");
-    if(bw_validate(data,n,base,layout,&r,error))return -1;
+    if(bw_validate_runtime(data,n,layout,&r,error))return -1;
     if(r.root_generated) {
         size_t generated=0;
         /* The UBI stream is generated PEB by PEB during the write phase; the
