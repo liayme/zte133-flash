@@ -270,7 +270,7 @@ class NativeServiceTests(unittest.TestCase):
         # Layout 1 is identified by its F7005 board/model pair; the service label
         # string table is not part of this change.
         self.assertEqual(transport.responses[0]["body"]["board"], "zte_f7005mv3")
-        self.assertEqual(transport.responses[0]["body"]["model"], "ZTE F7005MV3")
+        self.assertEqual(transport.responses[0]["body"]["model"], "F7005MV3")
         env = transport.responses[0]["body"]["env"]
         self.assertTrue(env["known"])          # read at 0x280000, not 0x180000
         self.assertTrue(env["needs_repair"])   # the test NAND leaves env erased

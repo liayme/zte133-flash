@@ -29,7 +29,7 @@ static const struct bw_layout_info table[BW_LAYOUT_COUNT] = {
      d840n_devices},
     {BW_LAYOUT_F7005, 0x0u, 0x20000u, BW_BASE_F7005,
      0u, 0x700000u, 0x1700000u, 0xe900000u, 0, 0,
-     BW_BOARD_F7005, "ZTE F7005MV3", BW_FDT_F7005, "rootfs.ubi",
+     BW_BOARD_F7005, "F7005MV3", BW_FDT_F7005, "rootfs.ubi",
      f7005_devices},
 };
 const struct bw_layout_info *bw_layout_info(uint32_t layout) {
