@@ -274,7 +274,7 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 - 旧 8 分区布局：bootweb 写入 `0x700000`、网页服务 `192.168.9.1`、root/kernel 两步写入、FIT 启动、UBI rootfs/rootfs_data、overlay 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs root）在线生成 UBI 后刷写成功（旧布局：rootfs 60 LEB / rootfs_data 1752 LEB，overlay 189.3 MiB）；
 - 5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）实机刷写成功：`/proc/mtd` 为 whole flash + 5 分区，`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB；
-- bootweb 加载地址改为 `0x93000000`、上传缓冲 120 MiB 后，旧 1.4.0 包（36,229,421 B，5 节点 DTB）可通过上传校验：`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`；仅验证，未确认写入；
+- bootweb 加载地址改为 `0x93000000`、上传缓冲 120 MiB 后，旧 1.4.0 包（36,229,421 B，5 节点 DTB）已实机完整写入：上传 `ready` 后 `rootfs.ubi 30,146,560 B → kernel 7,282,324 B`，擦除/写入/回读校验 `2/2 success`，重启进入 7.3.4 系统，`/proc/mtd` 5 节点，`/dev/ubi0_1` overlay 可用 171.4 MiB，bootweb 自身 sha256 未变；
 - 缺 `dtb` 成员时从 FIT 内嵌 DTB 提取；分区名已改回原厂 `others`。
 
 旧 telnet 路径已验证：telnet 登录、env 解析与 CRC、`/upgtempfile` 上传、菜单第 1/2 步。

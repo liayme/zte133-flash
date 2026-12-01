@@ -450,7 +450,7 @@ bootweb 现在同时接受两种 root：
 | 5 分区布局 | bootweb 移入 others 尾部 `0x4C0000`，kernel 下移到 `0x700000`，ubi 扩为 233 MiB；DTS/bootweb 校验/写窗口/bootcmd 均已同步。`0x4C0000..0x500000` 实测全 `0xFF`，others 分区坏块数 0。**已实机验证**：rootfs_data 1760 LEB，overlay 可用 190.2 MiB |
 | whole flash 校验 | 5 个实际分区必需且逐项校验；`whole flash` 视图可有可无，bootweb 忽略，不再因缺少该节点拒收 5 节点 DTB |
 | bootweb 加载地址 | F7005 改为 `0x93000000`（D840N 仍 `0x98000000`），bootcmd/`serve` 命令同步；120 MiB 缓冲落在实测窗口 `0x93000000..0x9D6F9000` 内。已实机验证 |
-| 上传缓冲 | `BW_UPLOAD_BYTES` 24 MiB → 120 MiB；squashfs 包约 ≤60 MB（需同时生成 UBI），页面显示上限。已用 1.4.0 的 36.2 MB 包验证 |
+| 上传缓冲 | `BW_UPLOAD_BYTES` 24 MiB → 120 MiB；squashfs 包约 ≤60 MB（需同时生成 UBI），页面显示上限。已用 1.4.0 的 36.2 MB 包完成端到端写入验证 |
 
 分区改名后，建议同步更新 U-Boot 环境中的 `mtdparts`（仅保持环境一致，内核以 DTB 为准）；`/proc/mtd` 中 mtd2 将显示 `others`，不再有独立的 u-boot-env/bootweb 节点。旧固件的 DTB 仍是 `bootflags`，新 bootweb 会拒收，需重新构建后再刷。
 
@@ -475,7 +475,7 @@ bootweb 现在同时接受两种 root：
 - F7005 bootweb 链接/加载地址改为 `0x93000000`，上传缓冲改为 120 MiB；U-Boot 的 `bootcmd`/`bootweb` 已更新（kernel 载入地址统一为 `0x88000000`）并 `saveenv`，重复的 `bwsvc` 已删除。
 - 新镜像 130,888 B / 整文件 CRC32 `0x831A0CD6` 写入 `0x4C0000`，U-Boot 回读 crc32 一致；Linux 内设备 sha256 `20fd2c22…e2f3e91`。
 - 新 bootweb `/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`。
-- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）上传：状态 `ready`，确认页显示 `rootfs.ubi 30,146,560 B → kernel 7,282,324 B`；仅验证未确认写入。
+- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）完成端到端写入：上传 `ready`（`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`），`/api/confirm` 后擦除/写入/回读 `2/2 success`，自动重启进入 Linux 7.3.4；`/proc/mtd` 为 5 节点，`/dev/ubi0_1`（rootfs_data）总 176.2 MiB、可用 171.4 MiB；`others` 内 bootweb sha256 仍为 `20fd2c22…e2f3e91`。
 - 取消并重启后当前固件正常启动，`/proc/mtd` 为 5 个实际分区；`others`（无 `whole flash` 的 DTB 中为 `/dev/mtd1`，6 节点 DTB 中为 `/dev/mtd2`）偏移 `0x1C0000` 处 bootweb sha256 为 `20fd2c22…e2f3e91`。
 
 ### 11.8 U-Boot 环境变量核对（2026-11-30）

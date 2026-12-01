@@ -294,7 +294,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 - 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局实测 rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB；
 - 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x88000000 0x700000 0x1000000; bootm 0x88000000`（kernel 载入地址取 `0x88000000`，避开 `0x80200000` 向上的解压区与 `fdt_high=0x84000000`）。
-- bootweb 移到 `0x93000000`、上传缓冲扩为 120 MiB 后，`/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`；镜像 130,888 B / CRC32 `0x831A0CD6` 写入 `0x4C0000` 并回读一致，设备内 sha256 `20fd2c22…e2f3e91`；旧 1.4.0 包（36,229,421 B，5 节点 DTB）可通过上传校验：`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`（仅验证，未确认写入）。注意其 DTB 没有 `whole flash`，刷入后 `/proc/mtd` 只有 5 行，`mtdrw` 依赖的 `/dev/mtd0` 绝对偏移方式会失效。
+- bootweb 移到 `0x93000000`、上传缓冲扩为 120 MiB 后，`/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`；镜像 130,888 B / CRC32 `0x831A0CD6` 写入 `0x4C0000` 并回读一致，设备内 sha256 `20fd2c22…e2f3e91`；旧 1.4.0 包（36,229,421 B，5 节点 DTB）已完成端到端实测：上传 `ready` 后确认写入，`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`，擦除/写入/回读 `2/2 success`，重启进入 Linux 7.3.4，`/proc/mtd` 5 节点，`/dev/ubi0_1` overlay 可用 171.4 MiB。注意其 DTB 没有 `whole flash`，刷入后 `/proc/mtd` 只有 5 行，`mtdrw` 依赖的 `/dev/mtd0` 绝对偏移方式会失效。
 
 ### ▎ A.6 本次遇到的问题
 
