@@ -179,7 +179,8 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 - bootstrap：
   - 原厂：telnet 已开启（未开启时先看“开启 telnet”一节），`root / Zte521`（脚本内置）；
   - OpenWrt 6 分区：SSH 可用，建议先 `ssh-copy-id root@192.168.1.1`；没有密钥时会交互提示输入密码（需 `sshpass`，或系统有 `setsid` 时走 OpenSSH askpass），也可 `export F7005_SSH_PASS=...`；
-  - 非默认地址/端口/用户：`F7005_HOST`、`F7005_SSH_PORT`、`F7005_SSH_USER`；
+  - 非默认地址/端口/用户：优先读 `flash-script/.env`（`F7005_TRANSPORT`、`F7005_HOST`、`F7005_SSH_PORT`、`F7005_SSH_USER`），也可用环境变量覆盖；
+  - 首次密码登录成功后，密码会缓存到内存并写回 `.env`（权限 `0600`，已被 gitignore），后续不再重复提问；`.env` 是明文密码文件，不要提交或外传；
   - 主机与设备同在 `192.168.1.0/24`；
 - Python 3.10+；
 - TTL 串口作为失败保险；
@@ -187,7 +188,7 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 
 如果脚本运行在受限沙箱中，设备回连主机的 HTTP 端口会被拦截。此时请把 `flash-script` 放到普通终端执行，或授予非沙箱权限。
 
-## 一次性 bootstrap：安装 bootweb（原厂 / OpenWrt 6 分区）
+## 一次性 bootstrap：安装 bootweb（原厂 / OpenWrt 5/6 分区）
 
 设备已装 bootweb 且 `bootcmd` 正确时跳过本节，直接走上面的 bootweb 网页刷机。
 本流程需要 telnet（原厂）或 SSH（OpenWrt），bootweb 不能安装自己。

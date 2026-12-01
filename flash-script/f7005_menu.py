@@ -67,6 +67,11 @@ CONN = "telnet"
 
 def select_connection():
     global CONN
+    preset = os.environ.get("F7005_TRANSPORT")
+    if preset in ("telnet", "ssh"):
+        CONN = preset
+        print(f"\n连接方式: {CONN}（来自 .env / 环境变量）")
+        return
     print("\n连接方式：")
     print(" [1] 原厂 telnet（23，root/Zte521）")
     print(" [2] OpenWrt SSH（22，root）")

@@ -164,7 +164,7 @@ def write_env_block(t, ip, port, blob):
 
 class Dev:
     def __init__(self, need_http=True, transport=None, host=None,
-                 ssh_port=None, ssh_user="root"):
+                 ssh_port=None, ssh_user=None):
         kind = transport or os.environ.get("F7005_TRANSPORT", "telnet")
         host = host or os.environ.get("F7005_HOST", DEV)
         self.t = connect(kind, host, ssh_port, ssh_user)

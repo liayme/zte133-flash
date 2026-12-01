@@ -45,6 +45,41 @@ PASS = "Zte521"
 WORK = Path(__file__).resolve().parent / "work"
 BACK = Path(__file__).resolve().parent / "back"
 STAGE = WORK / "stage"
+ENV_FILE = Path(__file__).resolve().parent / ".env"
+
+
+def load_env_file():
+    """读取 flash-script/.env；真实环境变量优先。"""
+    if not ENV_FILE.exists():
+        return
+    for line in ENV_FILE.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k:
+            os.environ.setdefault(k, v)
+
+
+def save_env(key, value):
+    """把密码等配置写回 .env，权限 0600；文件已被 gitignore。"""
+    lines = ENV_FILE.read_text().splitlines() if ENV_FILE.exists() else []
+    out, found = [], False
+    for line in lines:
+        if line.strip().startswith(key + "="):
+            out.append(f"{key}={value}")
+            found = True
+        else:
+            out.append(line)
+    if not found:
+        out.append(f"{key}={value}")
+    ENV_FILE.write_text("\n".join(out) + "\n")
+    os.chmod(ENV_FILE, 0o600)
+
+
+load_env_file()
+_SSH_PASS_CACHE = None
 MTDRW = Path(os.environ.get("F7005_MTDRW", Path(__file__).resolve().parent.parent / "mtdrw" / "mtdrw"))
 
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
@@ -137,10 +172,11 @@ class Ssh:
     name = "ssh"
 
     def __init__(self, host=DEV, port=22, user="root"):
+        global _SSH_PASS_CACHE
         self.host = host
         self.port = port
         self.user = user
-        self.passwd = os.environ.get("F7005_SSH_PASS")
+        self.passwd = os.environ.get("F7005_SSH_PASS") or _SSH_PASS_CACHE
         self.sshpass = shutil.which("sshpass")
         self.askpass = None
         self.askpass_capable = bool(shutil.which("setsid"))
@@ -181,8 +217,11 @@ class Ssh:
         return head + [f"{self.user}@{self.host}", cmd]
 
     def login(self):
+        global _SSH_PASS_CACHE
         out = self.run("echo __SSH_OK__", 15)
         if "__SSH_OK__" in out:
+            if self.passwd:
+                _SSH_PASS_CACHE = self.passwd
             return
         if "__NO_SSH_CLIENT__" in out:
             sys.exit("找不到 ssh 客户端；请安装 OpenSSH")
@@ -200,6 +239,11 @@ class Ssh:
                 self._set_password(pw)
                 out = self.run("echo __SSH_OK__", 15)
                 if "__SSH_OK__" in out:
+                    _SSH_PASS_CACHE = pw
+                    try:
+                        save_env("F7005_SSH_PASS", pw)
+                    except OSError as e:
+                        print(f"!! 密码已缓存到内存，写入 .env 失败：{e}")
                     return
                 if "Permission denied" not in out:
                     break
