@@ -282,6 +282,8 @@ root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 13
 4. `POST /api/confirm`，body 为 `<id>\n<sha256>\n`；
 5. 轮询 `/api/state` 到 `success`，再 `POST /api/reboot`。
 
+以上步骤都在 bootweb 网页里完成，不需要主机侧脚本。
+
 F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dtb → kernel）；root 会擦除整个 233 MiB UBI 区。
 
 ### ▎ A.5 实测结果

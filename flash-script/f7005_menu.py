@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-F7005MV3 免拆刷机交互菜单（telnet 侧）
+"""F7005MV3 一次性 bootstrap 菜单（安装 bootweb）
 
-按 0-9 顺序做，菜单会检查前置步骤，没做过的步骤会拦住。
+前提：telnet root/Zte521 可用，设备处于原厂或 bootweb 缺失状态。
+作用：自检 → 备份 env/指纹 → 写 bootweb 到 others 尾部 0x4C0000 → 写 env 引导参数 → 重启进 bootweb。
+
+日常刷机不再用本菜单：进入 bootweb 后，在浏览器打开
+  http://192.168.9.1 上传刷机包即可。
+
 写 NAND / 写 env 前必须输入 YES，失败只能 TTL 救砖。
-
-initramfs 起来后的 7-9 步是引导式：菜单打印命令，你执行完回车继续。
 """
 
+import hashlib
+import os
 import re
 import socket
 import time
@@ -16,35 +20,64 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from f7005_env import (
-    DEFAULT_BOOTCMD, ENV_OFF, Dev, build_env, read_env_block, write_env_block,
+    BOOTCMD_BOOTSTRAP, BOOTWEB_VAR, ENV_OFF, Dev, build_env,
+    read_env_block, write_env_block,
 )
-from f7005_mtdrw import BACK, host_ip, md5, sha256, upload, write_range
+from f7005_mtdrw import (
+    BACK, find_mtd, md5, mtd_rows, mtd_writable, require_whole, sha256, upload,
+    whole_flash, write_range,
+)
 
 BASE = Path(__file__).resolve().parent
-FW_DIR = BASE.parent / "F7005MV3-openwrt"
-KERNEL2_OFF = 0x3F00000
-KERNEL2_LEN = 0x2800000
+FW_DIR = BASE.parent / "out"
+BOOTWEB_OFF = 0x4C0000
+BOOTWEB_LEN = 0x40000
+BLANK_MD5 = hashlib.md5(b"\xff" * BOOTWEB_LEN).hexdigest()
+# bootweb 编译进镜像的 F7005 U-Boot 指纹（flash 0x0..0x20000 的 SHA256）。
+# 逐机编译的镜像请用 F7005_BASE_SHA256 覆盖。
+F7005_BASE = os.environ.get(
+    "F7005_BASE_SHA256",
+    "becab8d8baae720bfd80600863f9272bf2431632aa5245935bc27df861539ae0")
 
 
 @dataclass
 class State:
     probed: bool = False
     backed_up: bool = False
-    uploaded: bool = False
-    kernel2: bool = False
+    blank: bool = False
+    fp_ok: bool = False
+    bootweb: bool = False
     env: bool = False
-    risk: bool = False
-    initramfs: Path | None = None
+    kind: str = ""              # stock / openwrt6 / openwrt5 / unknown
+    whole_writable: bool = False
+    bootweb_same: bool = False
+    bootweb_img: Path | None = None
 
 
 S = State()
+CONN = "telnet"
 
 
-def find_one(pattern, default=None):
-    hits = sorted(FW_DIR.glob(pattern))
-    if hits:
-        return hits[0]
-    return Path(default) if default else None
+def select_connection():
+    global CONN
+    print("\n连接方式：")
+    print(" [1] 原厂 telnet（23，root/Zte521）")
+    print(" [2] OpenWrt SSH（22，root）")
+    while True:
+        c = input("选择 [1/2]（回车=1）: ").strip() or "1"
+        if c in ("1", "2"):
+            CONN = "telnet" if c == "1" else "ssh"
+            os.environ["F7005_TRANSPORT"] = CONN
+            return
+
+
+def find_one(patterns):
+    for pattern in patterns:
+        for base in (FW_DIR, BASE):
+            hits = sorted(base.glob(pattern))
+            if hits:
+                return hits[0]
+    return None
 
 
 def ask_path(title, default):
@@ -65,138 +98,223 @@ def confirm(what):
     return input("输入大写 YES 继续: ").strip() == "YES"
 
 
+def wait_port(host, port, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            socket.create_connection((host, port), 2).close()
+            return True
+        except OSError:
+            time.sleep(2)
+    return False
+
+
+def require_installable():
+    if S.kind in ("stock", "openwrt6") and S.whole_writable:
+        return True
+    print("!! 当前环境不能安装 bootweb：请先执行第 1 步，"
+          "或按提示自行升级到 6 分区固件")
+    return False
+
+
 def step1():
     print("\n== 1 自检 / 巡检 ==")
-    ini = find_one("*initramfs.itb")
-    sysimg = find_one("*sysupgrade.bin")
-    for name, p in (("initramfs", ini), ("sysupgrade", sysimg)):
+    img = find_one(["bootweb-f7005-ubi.img", "bootweb-f7005*.img", "bootweb*.img"])
+    pkg = find_one(["*-squashfs-sysupgrade.bin", "*-bootweb.bin"])
+    for name, p in (("bootweb", img), ("刷机包", pkg)):
         if p and p.is_file():
-            print(f"{name:10s} {p.name}  {p.stat().st_size} B  sha256={sha256(p)}")
+            print(f"{name:8s} {p.name}  {p.stat().st_size} B  sha256={sha256(p)[:16]}...")
         else:
-            print(f"{name:10s} 未找到")
-    d = Dev(need_http=False)
+            print(f"{name:8s} 未找到")
+    S.bootweb_img = img if img and img.is_file() else None
+
+    d = Dev()
     try:
-        out = d.t.run("cat /proc/mtd", 20)
-        print(out)
-        m0 = re.search(r"mtd0:\s+([0-9a-fA-F]+)", out)
-        m8 = re.search(r"mtd8:\s+([0-9a-fA-F]+)", out)
-        ok = (m0 and int(m0.group(1), 16) == 0x10000000 and
-              m8 and int(m8.group(1), 16) == KERNEL2_LEN)
-        print(f"mtd0=256MiB: {'OK' if m0 and int(m0.group(1), 16) == 0x10000000 else 'FAIL'}")
-        print(f"mtd8=40MiB : {'OK' if m8 and int(m8.group(1), 16) == KERNEL2_LEN else 'FAIL'}")
-        print(d.t.run("/tmp/mtdrw info /dev/mtd0; /tmp/mtdrw info /dev/mtd1", 20))
-        print(d.t.run("df -k /tmp /upgtempfile", 20))
-        S.probed = bool(ok)
+        rows = mtd_rows(d.t)
+        for row in rows:
+            print(f"{row['dev']:<12} size=0x{row['size']:x} "
+                  f"erasesize=0x{row['erasesize']:x} \"{row['label']}\"")
+        print(d.t.run("df -k /tmp", 20))
+
+        release = d.t.run("cat /etc/openwrt_release 2>/dev/null", 10)
+        is_openwrt = "DISTRIB_ID" in release or "OpenWrt" in release
+        print(f"系统: {'OpenWrt' if is_openwrt else '原厂/未知'}")
+
+        whole = whole_flash(d.t)
+        if not whole:
+            if is_openwrt:
+                S.kind = "openwrt5"
+                print("\n检测到 OpenWrt 5 分区（/proc/mtd 无 whole flash）。")
+                print("本菜单不执行升级。请先在 OpenWrt 内自行 sysupgrade 到带 whole flash 的")
+                print("6 分区固件，重启后重新运行本菜单。")
+            else:
+                S.kind = "unknown"
+                print("\n!! 没有 `whole flash`，且不是 OpenWrt；请走 TTL/U-Boot 控制台。")
+            return
+
+        S.kind = "openwrt6" if is_openwrt else "stock"
+        S.whole_writable = mtd_writable(d.t, whole["dev"])
+        print(f"whole flash: {whole['dev']}  可写={'yes' if S.whole_writable else 'NO'}")
+        others = find_mtd(d.t, "others")
+        print(f"others     : {others['dev'] if others else '未找到'}")
+        if not S.whole_writable:
+            print("!! whole flash 不可写，无法从 Linux 写 bootweb/env；请走 U-Boot 控制台")
+            return
+
+        img_size = S.bootweb_img.stat().st_size if S.bootweb_img else 0
+        head_cmd = f"head -c {img_size} /tmp/bw_chk.bin | md5sum; " if img_size else ""
+        out = d.t.run(
+            f"/tmp/mtdrw read {whole['dev']} {BOOTWEB_OFF:#x} {BOOTWEB_LEN:#x} "
+            f"/tmp/bw_chk.bin; md5sum /tmp/bw_chk.bin; {head_cmd}"
+            f"rm -f /tmp/bw_chk.bin", 120)
+        digests = re.findall(r"[0-9a-f]{32}", out)
+        region_md5 = digests[0] if digests else ""
+        head_md5 = digests[1] if len(digests) > 1 else ""
+        S.blank = bool(region_md5 and region_md5 == BLANK_MD5)
+        S.bootweb_same = bool(S.bootweb_img and head_md5 == md5(S.bootweb_img))
+        print(f"bootweb 区 0x{BOOTWEB_OFF:x}..0x{BOOTWEB_OFF + BOOTWEB_LEN:x}: "
+              f"{'已是当前镜像' if S.bootweb_same else ('全 0xFF' if S.blank else '其他数据')}")
+
+        out = d.t.run(
+            f"/tmp/mtdrw read {whole['dev']} 0x0 0x20000 /tmp/fp.bin; "
+            f"sha256sum /tmp/fp.bin; rm -f /tmp/fp.bin", 120)
+        m = re.search(r"[0-9a-f]{64}", out)
+        fp = m.group(0) if m else "?"
+        S.fp_ok = fp == F7005_BASE
+        print(f"U-Boot 指纹 0x0..0x20000: {fp}")
+        print(f"bootweb 期望指纹        : {F7005_BASE}  "
+              f"{'OK' if S.fp_ok else 'MISMATCH（该镜像不会启动）'}")
+        S.probed = True
     finally:
         d.close()
 
 
 def step2():
-    print("\n== 2 备份 ==")
-    d = Dev(need_http=False)
+    print("\n== 2 备份 env / 指纹 ==")
+    if not require_installable():
+        return
+    d = Dev()
     try:
         blob, pairs, endian = read_env_block(d.t)
         cur = next((v.decode("latin1") for k, v in pairs if k == b"bootcmd"), "<none>")
-        if cur != "zxboot":
-            print(f"!! 当前 bootcmd 已是: {cur}")
-            print("!! 这份备份是修改后的 env，不是原厂值；原厂备份见 back/env.orig.*")
+        print(f"当前 bootcmd: {cur}")
+        if S.kind == "stock" and cur != "zxboot":
+            print("!! 原厂机器的 bootcmd 已不是 zxboot；这份备份不是原厂值")
         bak = BACK / f"env.orig.{time.strftime('%Y%m%d-%H%M%S')}.bin"
         bak.parent.mkdir(parents=True, exist_ok=True)
         bak.write_bytes(blob)
         print(f"env 已备份: {bak}  md5={md5(bak)}")
+
+        whole = require_whole(d.t)
         out = d.t.run(
-            "/tmp/mtdrw read /dev/mtd0 0x0 0x300000 /upgtempfile/uboot.bin; "
-            "md5sum /upgtempfile/uboot.bin; rm -f /upgtempfile/uboot.bin", 120)
+            f"/tmp/mtdrw read {whole['dev']} 0x0 0x300000 /tmp/uboot.bin; "
+            f"md5sum /tmp/uboot.bin; rm -f /tmp/uboot.bin", 120)
         m = re.search(r"[0-9a-f]{32}", out)
-        print("u-boot 3MiB 指纹:", m.group(0) if m else "?")
+        print("u-boot 3 MiB 指纹:", m.group(0) if m else "?")
     finally:
         d.close()
     print("\n注意：以上只是 env 备份 + u-boot 指纹，不是全片备份。")
-    print("全片 256MiB 备份请用 TTL/编程器，或在刷机前另行完成。")
     print("  1 = 我已经有可用的全片备份")
-    print("  2 = 没有全片备份，接受风险继续；")
-    print("      之后必须在 initramfs 里先拉全片备份，再 sysupgrade")
+    print("  2 = 没有全片备份，接受风险继续")
     ans = input("请选择 [1/2]: ").strip()
-    if ans == "1":
+    if ans in ("1", "2"):
         S.backed_up = True
-        S.risk = False
-    elif ans == "2":
-        S.backed_up = True
-        S.risk = True
     else:
         print("!! 未选择，第 2 步未完成")
 
 
 def step3():
-    print("\n== 3 上传 initramfs ==")
+    print("\n== 3 写 bootweb 到 others 尾部 ==")
+    if not require_installable():
+        return
     if not S.backed_up:
-        print("提示：本会话未做第 2 步/未确认全片备份；上传只写 tmpfs，不碰 flash。")
-    p = ask_path("initramfs.itb", find_one("*initramfs.itb"))
+        print("!! 请先完成第 2 步")
+        return
+    p = S.bootweb_img or ask_path("bootweb 镜像（uImage）", None)
     if not p:
         return
-    if p.stat().st_size > KERNEL2_LEN:
-        print(f"!! 文件 {p.stat().st_size} B 超过 kernel2 槽 {KERNEL2_LEN} B")
+    if S.bootweb_same and p == S.bootweb_img:
+        print("bootweb 区已是当前镜像，跳过写入。")
+        S.bootweb = True
         return
+    size = p.stat().st_size
+    if size > BOOTWEB_LEN:
+        print(f"!! 镜像 {size} B 超过 bootweb 区 {BOOTWEB_LEN} B（256 KiB）")
+        return
+    with open(p, "rb") as f:
+        magic = f.read(4)
+    if magic != b"\x27\x05\x19\x56":
+        print(f"!! 不是 legacy uImage（magic={magic.hex()}）；"
+              "请用 bootweb-f7005-ubi.img，不要用裸 .bin")
+        return
+    if not S.blank:
+        print("!! bootweb 区不是全 0xFF，可能已有其他数据。")
+        if input("确认覆盖请输入 OVERWRITE: ").strip() != "OVERWRITE":
+            return
+    if not S.fp_ok:
+        print("!! 设备 U-Boot 指纹与镜像期望值不一致，bootweb 大概率拒绝启动。")
+        print("   需要按本机指纹重新编译 bootweb，或确认镜像来源。")
+        if input("确认继续请输入 MISMATCH: ").strip() != "MISMATCH":
+            return
+    if not confirm(f"擦除 0x{BOOTWEB_OFF:x} 起 256 KiB，并写入 {p.name}"):
+        return
+
     d = Dev()
     try:
-        upload(d.t, d.ip, d.port, p, "/upgtempfile/initramfs.bin")
-        S.initramfs = p
-        S.uploaded = True
+        dev = require_whole(d.t, for_write=True)["dev"]
+        upload(d.t, d.ip, d.port, p, "/tmp/bootweb.img")
+        out = write_range(d.t, BOOTWEB_OFF, "/tmp/bootweb.img", size, True, dev, "/tmp")
+        if md5(p) not in out:
+            print("!! 回读 md5 不一致")
+            return
+        print("bootweb 写入并回读校验成功")
+        S.bootweb = True
     finally:
         d.close()
 
 
 def step4():
-    print("\n== 4 写 initramfs 到 kernel2 ==")
-    p = S.initramfs or ask_path("initramfs.itb", find_one("*initramfs.itb"))
-    size = p.stat().st_size if p else 0
-    if not size:
-        print("!! 找不到本地 initramfs，无法比对 md5")
+    print("\n== 4 写 env 引导参数 ==")
+    if not require_installable():
         return
-    d = Dev(need_http=False)
-    try:
-        out = d.t.run("sha256sum /upgtempfile/initramfs.bin", 60)
-        if sha256(p) not in out:
-            print("!! 远端 /upgtempfile/initramfs.bin 不存在或校验不符，请先执行第 3 步")
-            return
-        if not S.backed_up:
-            print("提示：本会话未确认全片备份；写 kernel2 不动 kernel1，可回退。")
-        if not confirm(f"擦除 0x{KERNEL2_OFF:x} 起 40MiB，并写入 {size} B"):
-            return
-        out = write_range(d.t, KERNEL2_OFF, "/upgtempfile/initramfs.bin", size, True)
-        if md5(p) not in out:
-            print("!! 回读 md5 不一致")
-            return
-        print("kernel2 写入并回读校验成功")
-        S.kernel2 = True
-    finally:
-        d.close()
-
-
-def step5():
-    print("\n== 5 写 bootcmd ==")
-    if not S.kernel2:
-        print("!! 本会话未记录第 4 步完成；请确认 kernel2 已写入，否则重启后 initramfs 起不来。")
+    if not S.bootweb:
+        print("!! 本会话未记录第 3 步完成；请确认 bootweb 已写入")
     d = Dev()
     try:
         blob, pairs, endian = read_env_block(d.t)
         old = next((v.decode("latin1") for k, v in pairs if k == b"bootcmd"), "<none>")
+        old_web = next((v.decode("latin1") for k, v in pairs if k == b"bootweb"), "")
+        want = BOOTCMD_BOOTSTRAP
         print("old bootcmd:", old)
-        print("new bootcmd:", DEFAULT_BOOTCMD)
+        print("new bootcmd:", want)
+        print("bootweb   :", BOOTWEB_VAR)
+        if old == want and old_web == BOOTWEB_VAR:
+            print("bootcmd / bootweb 已一致，跳过写入。")
+            S.env = True
+            return
         if not confirm(f"写 U-Boot 环境块 {ENV_OFF:#x}（单副本）"):
             return
-        pairs = [(k, DEFAULT_BOOTCMD.encode() if k == b"bootcmd" else v) for k, v in pairs]
+
+        cmd = want.encode()
+        web = BOOTWEB_VAR.encode()
+        pairs = [(k, cmd if k == b"bootcmd" else v) for k, v in pairs]
         if not any(k == b"bootcmd" for k, _ in pairs):
-            pairs.append((b"bootcmd", DEFAULT_BOOTCMD.encode()))
+            pairs.append((b"bootcmd", cmd))
+        pairs = [(k, web if k == b"bootweb" else v) for k, v in pairs]
+        if not any(k == b"bootweb" for k, _ in pairs):
+            pairs.append((b"bootweb", web))
+
         patched = build_env(pairs, endian)
         bak = BACK / f"env.orig.{time.strftime('%Y%m%d-%H%M%S')}.bin"
         bak.write_bytes(blob)
         print(f"原 env 已备份: {bak}")
         write_env_block(d.t, d.ip, d.port, patched)
+
         _, after, _ = read_env_block(d.t)
         got = next(v.decode("latin1") for k, v in after if k == b"bootcmd")
-        if got != DEFAULT_BOOTCMD:
-            print("!! 回读 bootcmd 不一致")
+        got_web = next((v.decode("latin1") for k, v in after if k == b"bootweb"), "")
+        if got != want or got_web != BOOTWEB_VAR:
+            print("!! 回读校验不一致")
             return
         print("env 写入并回读校验成功")
         S.env = True
@@ -204,32 +322,31 @@ def step5():
         d.close()
 
 
-def wait_ports(ip="192.168.1.1", ports=(22, 80, 7681), timeout=180):
-    end = time.time() + timeout
-    while time.time() < end:
-        for p in ports:
-            try:
-                socket.create_connection((ip, p), 2).close()
-                return p
-            except OSError:
-                pass
-        time.sleep(3)
-    return None
-
-
-def step6():
-    print("\n== 6 重启进 initramfs ==")
-    d = Dev(need_http=False)
+def step5():
+    print("\n== 5 重启进 bootweb ==")
+    if not require_installable():
+        return
+    print("""
+进入 bootweb 的操作：
+  1. 电脑网线接光猫 LAN；
+  2. 设备重启、当lan灯闪烁时，立即按住 Reset 3-4 秒，此时lan灯常亮；
+  3. 把电脑设为 192.168.9.2/24；
+  4. 浏览器打开 http://192.168.9.1。
+  A、接下来回车就会重启，请记住上面步骤！
+""")
+    d = Dev()
     try:
         _, pairs, _ = read_env_block(d.t)
         cmd = next((v.decode("latin1") for k, v in pairs if k == b"bootcmd"), "<none>")
         print("当前 bootcmd:", cmd)
-        if "0x3f00000" not in cmd.lower():
-            print("!! 当前 bootcmd 不含 kernel2 回退段；重启后可能进不了 initramfs")
-        if not confirm("重启设备，等待 initramfs（约 30-90 秒）"):
+        if "0x4c0000" not in cmd.lower():
+            print("!! 当前 bootcmd 不含 0x4c0000，重启后不会执行 bootweb；请先完成第 4 步")
+            if not confirm("仍要重启？"):
+                return
+        if not confirm("现在重启设备，并按上面第 3 步按住 Reset"):
             return
-        d.t.s.sendall(b"reboot\n")
-        time.sleep(2)
+        d.t.reboot()
+        time.sleep(1)
     except Exception as e:
         print("!! 重启前读取 env 失败:", e)
         return
@@ -238,29 +355,28 @@ def step6():
             d.close()
         except Exception:
             pass
-    print("等待 192.168.1.1 的 22/80/7681 ...")
-    p = wait_ports()
-    if p:
-        print(f"端口 {p} 已开放。")
-        if p == 22:
-            print("SSH: ssh root@192.168.1.1（空密码）")
-        if p in (80, 7681):
-            print(f"浏览器: http://192.168.1.1:{p}")
+
+    try:
+        input("设备重启、LAN 灯重新亮起/闪烁后，按住 Reset 3-4 秒再松开；"
+              "完成后按回车开始检测 ...")
+    except (EOFError, KeyboardInterrupt):
+        print()
+    print("检测 192.168.9.1:80，请先把电脑设为 192.168.9.2/24 ...")
+    if wait_port("192.168.9.1", 80, 120):
+        print("bootweb 已就绪: http://192.168.9.1")
     else:
-        print("!! 超时，检查 TTL/串口输出")
-    print("\n在浏览器里登录 initramfs，上传 sysupgrade 固件并刷机。")
-    if S.risk:
-        print("\n!! 你没有全片备份。刷机前先在主机执行：")
-        print("   ssh root@192.168.1.1 'dd if=/dev/mtd0 bs=64k' > back/mtd0.orig.bin")
-        print("   ls -l back/mtd0.orig.bin    # 应为 268435456")
-        print("   确认备份完成后再在浏览器上传 sysupgrade。")
-    print("本菜单到此结束，后续不用再回来。")
+        print("未检测到 192.168.9.1:80。请检查：")
+        print("  - 电脑地址是否为 192.168.9.2/24")
+        print("  - 是否在设备启动、LAN 灯亮起时按住 Reset 3-4 秒")
+        print("  - 仍不行就断电重上电，再按住 Reset 3-4 秒")
+    print("\n下一步（电脑设为 192.168.9.2/24）：")
+    print("  1. 浏览器打开 http://192.168.9.1")
+    print("  2. 选择 out/ 里的 sysupgrade 包上传并确认")
+    print("  3. 等待写入完成并重启")
+    print("本菜单到此结束。")
 
 
-ACTIONS = {
-    "1": step1, "2": step2, "3": step3, "4": step4,
-    "5": step5, "6": step6,
-}
+ACTIONS = {"1": step1, "2": step2, "3": step3, "4": step4, "5": step5}
 
 
 def mark(v):
@@ -268,17 +384,23 @@ def mark(v):
 
 
 def menu():
-    print("F7005MV3 免拆刷机菜单")
-    print(f"目标 192.168.1.1  telnet root/Zte521")
-    print(f"本机 IP: {host_ip()}（自动检测，设备上传时会回连这个地址）")
+    print("F7005MV3 bootweb bootstrap 菜单")
+    try:
+        select_connection()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    host = os.environ.get("F7005_HOST", "192.168.1.1")
+    print(f"连接: {CONN}  {host}")
     while True:
-        print("\n" + "-" * 46)
-        print(f" [1] 自检/巡检      [{mark(S.probed)}]")
-        print(f" [2] 备份 env/指纹   [{mark(S.backed_up)}]")
-        print(f" [3] 上传 initramfs  [{mark(S.uploaded)}]")
-        print(f" [4] 写 kernel2      [{mark(S.kernel2)}]")
-        print(f" [5] 写 bootcmd      [{mark(S.env)}]")
-        print(" [6] 重启，浏览器刷固件")
+        print("\n" + "-" * 48)
+        print(f"环境: {S.kind or '未检测'}  "
+              f"whole flash: {'可写' if S.whole_writable else '不可写/无'}")
+        print(f" [1] 自检/巡检        [{mark(S.probed)}]")
+        print(f" [2] 备份 env/指纹     [{mark(S.backed_up)}]")
+        print(f" [3] 写 bootweb        [{mark(S.bootweb)}]")
+        print(f" [4] 写 env 引导参数   [{mark(S.env)}]")
+        print(" [5] 重启进 bootweb")
         print(" [q] 退出")
         try:
             c = input("\n选择: ").strip().lower()

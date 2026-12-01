@@ -4,32 +4,35 @@
 F7005MV3 telnet + mtdrw 简单工具
 
 它只做 telnet 能可靠做到的事：
-  probe              查看分区 / 环境变量 / 空间
+  probe              查看分区 / 偏移 / 空间
   upload <本地> <远端> 单次 wget 上传文件
-  erase  <off> <len>  mtdrw erase /dev/mtd0
-  write  <off> <远端> mtdrw write /dev/mtd0（需 --erase 先擦）
+  erase  <off> <len>  擦除 whole flash 的绝对偏移范围
+  write  <off> <远端> 写入 whole flash（需 --erase 先擦）
   read   <off> <len>  读回并打印 md5
-  write-initramfs <本地> 上传并写入 kernel2 槽 0x3F00000（40MiB）
-  write-kernel    <本地> 上传并写入 kernel 槽 0x800000（16MiB）
+
+MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
+  * 绝对偏移操作需要 `whole flash`（0x10000000）节点可写；
+  * 没有 whole flash 的 DTB（例如旧 1.4.0 包）无法按绝对偏移写，
+    请改用 U-Boot 控制台或重新刷含 whole flash 的固件。
 
 它不会：
-  * 改 U-Boot 环境变量（bootcmd / mtdparts）——需 U-Boot 控制台；
-  * 执行 sysupgrade / 建 UBI——需 initramfs 里的 sysupgrade；
+  * 改 U-Boot 环境变量（bootcmd / mtdparts）——用 f7005_env.py；
+  * 执行 sysupgrade / 建 UBI——日常刷机由用户在 bootweb 网页上传；
   * 自动备份——请先自行备份，或按评审文档用 dd+mtdrw 拉回。
 
 所有写操作必须 --i-have-ttl 并输入 YES。失败后只能 TTL 救砖。
 
 示例：
   python3 f7005_mtdrw.py probe
-  python3 f7005_mtdrw.py upload ./initramfs.itb /upgtempfile/initramfs.bin
-  python3 f7005_mtdrw.py write-initramfs ./initramfs.itb --i-have-ttl
-  python3 f7005_mtdrw.py erase 0x3F00000 0x2800000 --i-have-ttl
+  python3 f7005_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
+  python3 f7005_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
 """
 
 import argparse
 import hashlib
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,6 +50,8 @@ IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 
 
 class Telnet:
+    name = "telnet"
+
     def __init__(self, host=DEV, port=23):
         self.s = socket.create_connection((host, port), timeout=10)
         self.s.settimeout(1.0)
@@ -110,12 +115,86 @@ class Telnet:
         i = out.rfind(a)
         return out[i + len(a):].rsplit(b, 1)[0].strip("\r\n") if i >= 0 else out
 
+    def reboot(self):
+        try:
+            self.s.sendall(b"reboot\n")
+            time.sleep(1)
+        except OSError:
+            pass
+
     def close(self):
         try:
             self.s.sendall(b"exit\n")
             self.s.close()
         except Exception:
             pass
+
+
+class Ssh:
+    """系统 ssh 客户端；密钥优先，F7005_SSH_PASS + sshpass 作为密码回退。"""
+
+    name = "ssh"
+
+    def __init__(self, host=DEV, port=22, user="root"):
+        self.host = host
+        self.port = port
+        self.user = user
+        self.passwd = os.environ.get("F7005_SSH_PASS")
+        self.sshpass = shutil.which("sshpass")
+        if self.passwd and not self.sshpass:
+            sys.exit("设置了 F7005_SSH_PASS，但系统没有 sshpass；请安装 sshpass 或改用密钥")
+        self.base = [
+            "ssh", "-p", str(port),
+            "-o", "ConnectTimeout=8",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "LogLevel=ERROR",
+        ]
+        self.env = os.environ.copy()
+        if self.passwd:
+            self.env["SSHPASS"] = self.passwd
+        else:
+            self.base += ["-o", "BatchMode=yes"]
+
+    def _argv(self, cmd):
+        head = ([self.sshpass, "-e"] if self.passwd else []) + self.base
+        return head + [f"{self.user}@{self.host}", cmd]
+
+    def login(self):
+        out = self.run("echo __SSH_OK__", 15)
+        if "__SSH_OK__" in out:
+            return
+        if "__NO_SSH_CLIENT__" in out:
+            sys.exit("找不到 ssh 客户端；请安装 OpenSSH")
+        sys.exit(
+            f"SSH {self.user}@{self.host}:{self.port} 连接失败：{out.strip()[:300]}\n"
+            f"        配置密钥：ssh-copy-id -p {self.port} {self.user}@{self.host}\n"
+            "        或密码登录：export F7005_SSH_PASS=... 并安装 sshpass")
+
+    def run(self, cmd, timeout=60):
+        try:
+            p = subprocess.run(self._argv(cmd), capture_output=True, text=True,
+                               timeout=timeout, env=self.env)
+        except FileNotFoundError:
+            return "__NO_SSH_CLIENT__"
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"SSH 命令超时（{timeout}s）：{cmd[:80]}")
+        return ((p.stdout or "") + (p.stderr or "")).strip("\r\n")
+
+    def reboot(self):
+        try:
+            subprocess.run(self._argv("reboot"), capture_output=True, timeout=5, env=self.env)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def close(self):
+        pass
+
+
+def connect(kind="telnet", host=DEV, ssh_port=None, ssh_user="root"):
+    if kind == "ssh":
+        port = ssh_port or int(os.environ.get("F7005_SSH_PORT", "22"))
+        return Ssh(host, port, ssh_user or os.environ.get("F7005_SSH_USER", "root"))
+    return Telnet(host, int(os.environ.get("F7005_TELNET_PORT", "23")))
 
 
 def port_free(p):
@@ -130,11 +209,11 @@ def port_free(p):
         s.close()
 
 
-def host_ip():
+def host_ip(host=DEV, port=23):
     """本机连到设备时使用的源地址（自动检测，不是写死的）。"""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect((DEV, 23))
+        s.connect((host, port))
         return s.getsockname()[0]
     except OSError:
         return "0.0.0.0"
@@ -142,7 +221,7 @@ def host_ip():
         s.close()
 
 
-def start_http():
+def start_http(host=DEV):
     STAGE.mkdir(parents=True, exist_ok=True)
     port = next(p for p in range(8000, 8040) if port_free(p))
     p = subprocess.Popen(
@@ -154,7 +233,7 @@ def start_http():
             break
         except OSError:
             time.sleep(0.1)
-    ip = host_ip()
+    ip = host_ip(host)
     print(f"[http] 本机 {ip}:{port}（设备将回连这个地址）")
     return p, ip, port
 
@@ -173,6 +252,72 @@ def sha256(p):
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
     return h.hexdigest()
+
+
+def parse_mtd(text):
+    """解析 /proc/mtd，返回 [{dev,name,size,erasesize,label}]。"""
+    rows = []
+    for ln in text.splitlines():
+        m = re.match(r'(mtd\d+):\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+"(.*)"', ln)
+        if not m:
+            continue
+        rows.append({
+            "dev": "/dev/" + m.group(1),
+            "name": m.group(1),
+            "size": int(m.group(2), 16),
+            "erasesize": int(m.group(3), 16),
+            "label": m.group(4),
+        })
+    return rows
+
+
+def mtd_rows(t):
+    return parse_mtd(t.run("cat /proc/mtd", 20))
+
+
+def find_mtd(t, label):
+    for row in mtd_rows(t):
+        if row["label"] == label:
+            return row
+    return None
+
+
+def mtd_offset(t, dev):
+    """从 sysfs 取节点在整片 NAND 上的起始偏移。"""
+    name = Path(dev).name
+    out = t.run(f"cat /sys/class/mtd/{name}/offset 2>/dev/null", 20)
+    m = re.search(r"(?m)^\s*(\d+)\s*$", out)
+    return int(m.group(1)) if m else None
+
+
+def mtd_writable(t, dev):
+    info = t.run(f"/tmp/mtdrw info {dev}", 20)
+    m = re.search(r"flags=(0x[0-9a-fA-F]+)", info)
+    return bool(m and (int(m.group(1), 16) & 0x400))
+
+
+def mtd_erasesize(t, dev):
+    info = t.run(f"/tmp/mtdrw info {dev}", 20)
+    m = re.search(r"erasesize=(0x[0-9a-fA-F]+)", info)
+    return int(m.group(1), 16) if m else 0x20000
+
+
+def whole_flash(t):
+    for row in mtd_rows(t):
+        if row["label"] == "whole flash" and row["size"] == 0x10000000:
+            return row
+    return None
+
+
+def require_whole(t, for_write=False):
+    """返回可用的 whole flash 节点；缺失或不可写时直接退出。"""
+    row = whole_flash(t)
+    if not row:
+        sys.exit("找不到 `whole flash`（0x10000000）MTD 节点：无法按绝对偏移操作；"
+                 "请确认 DTB 含 whole flash，或改用 U-Boot 控制台")
+    if for_write and not mtd_writable(t, row["dev"]):
+        sys.exit(f"{row['dev']} 不可写：绝对偏移写入需要 whole flash 有 MTD_WRITEABLE")
+    return row
 
 
 def need_ttl(args, what):
@@ -216,29 +361,39 @@ def upload(t, ip, port, local, remote):
             os.symlink(local.resolve(), link)
             created = True
         print(f"[upload] {local.name}  {size / 1048576:.2f} MiB ...")
-        t.run(f"rm -f {remote} /tmp/up.rc; "
-              f"(wget -T 60 -O {remote} http://{ip}:{port}/{local.name}; "
-              f"echo RC=$? > /tmp/up.rc) & echo STARTED", 30)
-        rc = None
-        last_pct = -1
-        deadline = time.time() + 300
-        while True:
-            out = t.run(f"cat /tmp/up.rc 2>/dev/null; wc -c < {remote} 2>/dev/null", 30)
+        url = f"http://{ip}:{port}/{local.name}"
+        # 老 busybox 的 `command -v` 可能不可用，直接试 wget，再回退 uclient-fetch
+        fetch = f"wget -O {remote} {url} || uclient-fetch -O {remote} {url}"
+        if getattr(t, "name", "") == "ssh":
+            # SSH 单命令会话：前台下载，避免后台进程随会话退出
+            out = t.run(f"{fetch}; echo RC=$?", 600)
             m = re.search(r"RC=(\d+)", out)
-            nums = re.findall(r"(?m)^\s*(\d+)\s*$", out)
-            cur = int(nums[-1]) if nums else 0
-            pct = min(cur * 100 // size, 100)
-            if pct >= last_pct + 5 or m:
-                filled = pct * 20 // 100
-                print(f"  [{'#' * filled}{'-' * (20 - filled)}] {pct:3d}%  "
-                      f"{cur / 1048576:.1f}/{size / 1048576:.1f} MiB")
-                last_pct = pct
-            if m:
-                rc = int(m.group(1))
-                break
-            if time.time() > deadline:
-                raise RuntimeError("上传超时")
-            time.sleep(0.5)
+            rc = int(m.group(1)) if m else -1
+            print(f"  [{'#' * 20}] 100%  {size / 1048576:.1f}/{size / 1048576:.1f} MiB")
+        else:
+            # telnet 交互 shell 常驻，后台下载并轮询进度
+            t.run(f"rm -f {remote} /tmp/up.rc; "
+                  f"({fetch}; echo RC=$? > /tmp/up.rc) >/dev/null 2>&1 & echo STARTED", 30)
+            rc = None
+            last_pct = -1
+            deadline = time.time() + 300
+            while True:
+                out = t.run(f"cat /tmp/up.rc 2>/dev/null; wc -c < {remote} 2>/dev/null", 30)
+                m = re.search(r"RC=(\d+)", out)
+                nums = re.findall(r"(?m)^\s*(\d+)\s*$", out)
+                cur = int(nums[-1]) if nums else 0
+                pct = min(cur * 100 // size, 100)
+                if pct >= last_pct + 5 or m:
+                    filled = pct * 20 // 100
+                    print(f"  [{'#' * filled}{'-' * (20 - filled)}] {pct:3d}%  "
+                          f"{cur / 1048576:.1f}/{size / 1048576:.1f} MiB")
+                    last_pct = pct
+                if m:
+                    rc = int(m.group(1))
+                    break
+                if time.time() > deadline:
+                    raise RuntimeError("上传超时")
+                time.sleep(0.5)
         t.run("rm -f /tmp/up.rc", 30)
         if rc != 0:
             raise RuntimeError(f"wget 失败 rc={rc}")
@@ -251,14 +406,16 @@ def upload(t, ip, port, local, remote):
     print(f"[ok] 已上传 {local} -> {remote} ({size} B)")
 
 
-def write_range(t, off, remote, length, erase_first):
+def write_range(t, off, remote, length, erase_first, dev="/dev/mtd0", workdir="/tmp"):
     if erase_first:
         step = 8 * 1024 * 1024
-        total = (length + step - 1) // step
+        esz = mtd_erasesize(t, dev)
+        erase_len = (length + esz - 1) // esz * esz
+        total = (erase_len + step - 1) // step
         i = 0
-        while i * step < length:
-            ln = min(step, length - i * step)
-            out = t.run(f"/tmp/mtdrw erase /dev/mtd0 {off + i * step} {ln}", 300)
+        while i * step < erase_len:
+            ln = min(step, erase_len - i * step)
+            out = t.run(f"/tmp/mtdrw erase {dev} {off + i * step} {ln}", 300)
             if "error" in out.lower():
                 raise RuntimeError(f"erase 失败 @0x{off + i * step:x}: {out}")
             i += 1
@@ -266,17 +423,17 @@ def write_range(t, off, remote, length, erase_first):
     wchunk = 2 * 1024 * 1024
     n = (length + wchunk - 1) // wchunk
     try:
-        t.run("rm -f /upgtempfile/k2.* /upgtempfile/up_*", 30)
+        t.run(f"rm -f {workdir}/chunk.* {workdir}/up_*", 30)
         out = t.run(
             f"i=0; while [ $i -lt {n} ]; do "
-            f"dd if={remote} of=/upgtempfile/k2.$i bs=1048576 skip=$((i*2)) count=2 "
+            f"dd if={remote} of={workdir}/chunk.$i bs=1048576 skip=$((i*2)) count=2 "
             f"2>/dev/null || echo DDFAIL; i=$((i+1)); done; echo OK", 600)
         if "DDFAIL" in out:
             raise RuntimeError("设备侧分块失败")
         for i in range(n):
             clen = min(wchunk, length - i * wchunk)
-            out = t.run(f"/tmp/mtdrw write /dev/mtd0 {off + i * wchunk} {clen} "
-                        f"/upgtempfile/k2.{i}", 300)
+            out = t.run(f"/tmp/mtdrw write {dev} {off + i * wchunk} {clen} "
+                        f"{workdir}/chunk.{i}", 300)
             if "error" in out.lower():
                 raise RuntimeError(f"write 失败 @0x{off + i * wchunk:x}: {out}")
             pct = (i + 1) * 100 // n
@@ -285,16 +442,22 @@ def write_range(t, off, remote, length, erase_first):
             print(f"  [{'#' * filled}{'-' * (20 - filled)}] {pct:3d}%  "
                   f"{cur / 1048576:.1f}/{length / 1048576:.1f} MiB")
     finally:
-        t.run("rm -f /upgtempfile/k2.*", 60)
+        t.run(f"rm -f {workdir}/chunk.*", 60)
     print("  回读校验中...")
-    got = t.run(f"/tmp/mtdrw read /dev/mtd0 {off} {length} /upgtempfile/verify.bin; "
-                f"md5sum /upgtempfile/verify.bin | cut -d' ' -f1; rm -f /upgtempfile/verify.bin", 1200)
+    got = t.run(f"/tmp/mtdrw read {dev} {off} {length} {workdir}/verify.bin; "
+                f"md5sum {workdir}/verify.bin | cut -d' ' -f1; rm -f {workdir}/verify.bin", 1200)
     print(f"[verify] {got.splitlines()[0] if got else '?'}")
     return got
 
 
 def main():
-    ap = argparse.ArgumentParser(description="F7005MV3 telnet + mtdrw 简单工具")
+    ap = argparse.ArgumentParser(description="F7005MV3 telnet/ssh + mtdrw 简单工具")
+    ap.add_argument("--transport", choices=["telnet", "ssh"],
+                    default=os.environ.get("F7005_TRANSPORT", "telnet"))
+    ap.add_argument("--host", default=os.environ.get("F7005_HOST", DEV))
+    ap.add_argument("--ssh-port", type=int,
+                    default=int(os.environ.get("F7005_SSH_PORT", "22")))
+    ap.add_argument("--ssh-user", default=os.environ.get("F7005_SSH_USER", "root"))
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("probe").set_defaults(func=cmd_probe)
@@ -323,26 +486,18 @@ def main():
     p.add_argument("len")
     p.set_defaults(func=cmd_read)
 
-    p = sub.add_parser("write-initramfs")
-    p.add_argument("local")
-    p.add_argument("--i-have-ttl", action="store_true")
-    p.set_defaults(func=cmd_write_initramfs)
-
-    p = sub.add_parser("write-kernel")
-    p.add_argument("local")
-    p.add_argument("--i-have-ttl", action="store_true")
-    p.set_defaults(func=cmd_write_kernel)
-
     args = ap.parse_args()
     args.func(args)
 
 
 def with_dev(fn):
     def inner(args):
-        http_proc, ip, port = start_http()
-        t = Telnet()
-        t.login()
+        host = getattr(args, "host", DEV)
+        http_proc, ip, port = start_http(host)
+        t = connect(getattr(args, "transport", "telnet"), host,
+                    getattr(args, "ssh_port", None), getattr(args, "ssh_user", "root"))
         try:
+            t.login()
             ensure_mtdrw(t, ip, port)
             return fn(args, t, ip, port)
         finally:
@@ -353,12 +508,14 @@ def with_dev(fn):
 
 @with_dev
 def cmd_probe(args, t, ip, port):
-    print(t.run("cat /proc/mtd", 20))
-    print("\n--- offsets/sizes ---")
-    print(t.run("for i in 0 1 2 3 7 8 9 10 11; do echo -n \"mtd$i \"; "
-                "cat /sys/class/mtd/mtd$i/offset; echo -n ' '; cat /sys/class/mtd/mtd$i/size; done", 30))
+    rows = mtd_rows(t)
+    for row in rows:
+        off = mtd_offset(t, row["dev"])
+        off = f"0x{off:x}" if off is not None else "?"
+        print(f"{row['dev']:<12} off={off:<12} size=0x{row['size']:x} "
+              f"erasesize=0x{row['erasesize']:x} \"{row['label']}\"")
     print("\n--- space ---")
-    print(t.run("df -k /tmp /upgtempfile", 20))
+    print(t.run("df -k /tmp", 20))
 
 
 @with_dev
@@ -368,35 +525,23 @@ def cmd_upload(args, t, ip, port):
 
 @with_dev
 def cmd_erase(args, t, ip, port):
-    need_ttl(args, f"即将擦除 /dev/mtd0 off={args.off} len={args.len}")
-    print(t.run(f"/tmp/mtdrw erase /dev/mtd0 {int(args.off, 0)} {int(args.len, 0)}", 600))
+    dev = require_whole(t, for_write=True)["dev"]
+    need_ttl(args, f"即将擦除 {dev} off={args.off} len={args.len}")
+    print(t.run(f"/tmp/mtdrw erase {dev} {int(args.off, 0)} {int(args.len, 0)}", 600))
 
 
 @with_dev
 def cmd_write(args, t, ip, port):
-    need_ttl(args, f"即将写 /dev/mtd0 off={args.off} len={args.len} <- {args.remote}")
-    write_range(t, int(args.off, 0), args.remote, int(args.len, 0), args.erase)
+    dev = require_whole(t, for_write=True)["dev"]
+    need_ttl(args, f"即将写 {dev} off={args.off} len={args.len} <- {args.remote}")
+    write_range(t, int(args.off, 0), args.remote, int(args.len, 0), args.erase, dev)
 
 
 @with_dev
 def cmd_read(args, t, ip, port):
-    print(t.run(f"/tmp/mtdrw read /dev/mtd0 {int(args.off, 0)} {int(args.len, 0)} /upgtempfile/read.bin; "
-                f"md5sum /upgtempfile/read.bin; rm -f /upgtempfile/read.bin", 600))
-
-
-@with_dev
-def cmd_write_initramfs(args, t, ip, port):
-    need_ttl(args, "即将把 initramfs 写入 kernel2 槽 0x3F00000（40MiB）")
-    upload(t, ip, port, args.local, "/upgtempfile/initramfs.bin")
-    write_range(t, 0x3F00000, "/upgtempfile/initramfs.bin", Path(args.local).stat().st_size, True)
-    print("[next] 重启前还需在 U-Boot 里把 bootcmd 指到 kernel2，或按评审方案继续 initramfs")
-
-
-@with_dev
-def cmd_write_kernel(args, t, ip, port):
-    need_ttl(args, "即将把 kernel 写入 0x800000（16MiB）")
-    upload(t, ip, port, args.local, "/upgtempfile/kernel.bin")
-    write_range(t, 0x800000, "/upgtempfile/kernel.bin", Path(args.local).stat().st_size, True)
+    dev = require_whole(t)["dev"]
+    print(t.run(f"/tmp/mtdrw read {dev} {int(args.off, 0)} {int(args.len, 0)} /tmp/read.bin; "
+                f"md5sum /tmp/read.bin; rm -f /tmp/read.bin", 600))
 
 
 if __name__ == "__main__":

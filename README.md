@@ -2,12 +2,13 @@
 
 本仓库记录 ZTE ZXHN F7005MV3（ZX279133，ARM64）刷入 ImmortalWrt 的完整方案、脚本和实机验证记录。
 
-目前有两条路径：
+目前分三层：
 
-1. **bootweb 网页刷机（推荐，已实机验证）**：U-Boot 先进入 bootweb，电脑访问 `192.168.9.1` 上传 `bootweb.bin`，由 bootweb 写入 rootfs/kernel（D840N 仍为 rootfs/dtb/kernel）。
-2. **telnet + initramfs（旧路径，未完成真机验证）**：不拆机，用 telnet 写 kernel2 并引导 initramfs，再 sysupgrade。
+1. **bootweb 网页刷机（日常主路径，已实机验证）**：U-Boot 先进入 bootweb，电脑访问 `192.168.9.1` 上传刷机包，由 bootweb 写入 rootfs/kernel。
+2. **telnet/SSH bootstrap（一次性，未完成真机验证）**：原厂用 telnet、OpenWrt 6 分区用 SSH，写 bootweb 到 others 尾部并更新 `bootcmd`；OpenWrt 5 分区只提示用户自行升级。
+3. **TTL + initramfs（兜底）**：bootweb/env/kernel 出问题时，按教程用 TFTP initramfs 救砖。
 
-两条路径都把 249 MiB 空间合并成 `kernel 16 MiB + ubi 233 MiB`；失败路径仍需要 TTL 救砖，所以“免拆”指正常流程，不是零风险。
+三层最终都是 `kernel 16 MiB + ubi 233 MiB`；失败路径仍需要 TTL 救砖，所以“免拆”指正常流程，不是零风险。
 
 ## 仓库内容
 
@@ -16,10 +17,10 @@ bootweb/            bootweb 源码、F7005 对齐文档、构建工具
 zte133-openwrt/     OpenWrt 源码（独立 git 仓库，origin=codeup）
 out/                本次构建产物（固件、bootweb 程序与刷机包）
 docs/               刷机教程、评审与任务文档
-flash-script/       免拆 telnet 刷机脚本（旧路径）
-  f7005_menu.py     交互式菜单（旧路径入口）
+flash-script/       bootstrap / TTL 兜底脚本
+  f7005_menu.py     一次性 bootstrap 菜单（telnet/SSH，自动区分 5/6 分区）
   f7005_env.py      U-Boot env 读写工具
-  f7005_mtdrw.py    telnet + mtdrw 底层工具
+  f7005_mtdrw.py    telnet/SSH + mtdrw 底层工具（bootstrap / 兜底）
   zteonu_telnet.py  开启/固化 telnet（设备未开启 telnet 时用）
   tftp_server.py    极简 TFTP 服务端（U-Boot tftpboot 用）
 mtdrw/              板上使用的 mtdrw 二进制及说明
@@ -35,12 +36,14 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 | --- | --- | --- | --- |
 | bootweb 程序（裸数据） | `bootweb-f7005.bin` | 135,080 B | `3e579862…4411ace2` |
 | bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 135,144 B | `3c4b098c…dfdad92` |
-| bootweb 程序（含流式 UBI 生成，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 135,144 B | `3c4b098c…dfdad92` |
+| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 135,144 B | `3c4b098c…dfdad92` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
-| sysupgrade（Linux 侧升级） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5008b8a1…51be9680` |
+| sysupgrade（Linux 侧升级 / bootweb 通用） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5d07fb42…b5863c49` |
 
 `bootweb.bin` 与 `sysupgrade.bin` 现在可以共用同一份标准 `sysupgrade.bin`：bootweb 遇到裸 squashfs root 会现场生成 `rootfs.ubi`，遇到预构建 UBI 则原样写入。Linux 侧 `sysupgrade` 继续使用同一份包。
+
+> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `3c4b098c…dfdad92`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。
 
 ## 开启 telnet（设备未开启时）
 
@@ -78,7 +81,7 @@ python3 zteonu_telnet.py serve --listen 127.0.0.1:8088
 - 不同固件版本可能失败，脚本只应在自己的设备上使用；
 - `--solidify reboot` 会重启光猫，业务会短暂中断。
 
-telnet 可用后，继续下面的“快速开始”。
+telnet/SSH 可用后：日常刷机看“刷机原理 → 3. bootweb 网页刷机”，首次安装看“一次性 bootstrap”。
 
 ## 刷机原理
 
@@ -172,68 +175,78 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 
 ## 前置条件
 
-- 设备已开启 telnet（未开启时先看“开启 telnet”一节）：`root / Zte521`（脚本内置，公开仓库前建议改为参数）；
-- 主机与设备在同一网段（默认 `192.168.1.0/24`）；
+- 日常刷机：电脑设为 `192.168.9.2/24`，能访问 bootweb 的 `192.168.9.1`；
+- bootstrap：
+  - 原厂：telnet 已开启（未开启时先看“开启 telnet”一节），`root / Zte521`（脚本内置）；
+  - OpenWrt 6 分区：SSH 可用，建议先 `ssh-copy-id root@192.168.1.1`；密码登录需 `export F7005_SSH_PASS=...` 并安装 `sshpass`；
+  - 非默认地址/端口/用户：`F7005_HOST`、`F7005_SSH_PORT`、`F7005_SSH_USER`；
+  - 主机与设备同在 `192.168.1.0/24`；
 - Python 3.10+；
 - TTL 串口作为失败保险；
-- 在 initramfs 刷机前尽量准备可用的原厂备份。
+- 刷机前尽量准备可用的原厂备份。
 
 如果脚本运行在受限沙箱中，设备回连主机的 HTTP 端口会被拦截。此时请把 `flash-script` 放到普通终端执行，或授予非沙箱权限。
 
-## 旧路径：telnet + initramfs（保留作回退）
+## 一次性 bootstrap：安装 bootweb（原厂 / OpenWrt 6 分区）
 
-以下流程未在本机完成真机验证，仅作为没有 TTL/bootweb 时的备用方案。
+设备已装 bootweb 且 `bootcmd` 正确时跳过本节，直接走上面的 bootweb 网页刷机。
+本流程需要 telnet（原厂）或 SSH（OpenWrt），bootweb 不能安装自己。
 
 ```bash
 cd flash-script
 python3 f7005_menu.py
 ```
 
-菜单按步骤引导，任何一步都可以单独重跑：
+启动先选 `[1] 原厂 telnet` 或 `[2] OpenWrt SSH`，第 1 步自动检测：
+
+- 原厂 / OpenWrt 6 分区（有可写 `whole flash`）：进入下面的安装步骤；
+- OpenWrt 5 分区（无 `whole flash`）：只打印升级提示，**不写任何分区**，请用户自行 `sysupgrade` 到 6 分区固件后重跑菜单。
 
 | 步骤 | 内容 | 说明 |
 | --- | --- | --- |
-| 1 | 自检/巡检 | 检查镜像、telnet、`/proc/mtd`、空间 |
-| 2 | 备份 env | 备份到 `back/env.orig.<时间>.bin`，并计算 u-boot 3 MiB 指纹；选择 `1`（已有全片备份）或 `2`（无备份，接受风险） |
-| 3 | 上传 initramfs | 单次 `wget` 到 `/upgtempfile/initramfs.bin`，每 0.5 秒轮询文件大小显示进度 |
-| 4 | 写 kernel2 | 擦 `0x3F00000` 起 40 MiB，按 2 MiB 分块写入并显示进度，最后回读 md5 |
-| 5 | 写 bootcmd | 写前自动备份当前 env，写入后回读校验 CRC |
-| 6 | 重启 | 等待 `80/22/7681`，浏览器打开 `http://192.168.1.1` 上传 1.4.0 sysupgrade |
+| 1 | 自检 / 巡检 | 检查本地镜像、`/proc/mtd`、`whole flash`、5/6 分区、others 尾部、U-Boot 指纹 |
+| 2 | 备份 env / 指纹 | 备份到 `back/env.orig.<时间>.bin`，计算 u-boot 3 MiB 指纹；选择 `1`（已有全片备份）或 `2`（接受风险） |
+| 3 | 写 bootweb | 擦 `0x4C0000` 起 256 KiB，写入 `bootweb-f7005-ubi.img`，回读 md5 |
+| 4 | 写 env 引导参数 | 写 `bootcmd`（bootweb-first + kernel + `zxboot` 兜底）与 `bootweb` 变量，回读校验 |
+| 5 | 重启进 bootweb | 设备重启、LAN 灯亮起时按住 Reset 3-4 秒；电脑设 `192.168.9.2/24`，等待 `192.168.9.1:80` |
 
-第 6 步之后由用户在浏览器里完成 sysupgrade，脚本不再介入。
+注意事项：
 
-### 刷机时需要注意
-
-- 第 4 步只覆盖 `kernel2`，`kernel1/rootfs1` 不动，仍可用 `zxboot` 回原厂；
-- 第 5 步 env 是单副本，写坏就没有自动回退；
-- 第 6 步进入 initramfs 后，先确认 `/proc/mtd` 是 `kernel=01000000`、`ubi=0e800000`，再刷固件；
-- `ubiformat`/`sysupgrade` 期间不要断电。
+- bootweb 镜像绑定本机 U-Boot 指纹（flash `0x0..0x20000` 的 SHA256）；不一致时第 1 步报 `MISMATCH`，需按本机指纹重新编译。
+- 需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（旧 1.4.0）没有该节点，菜单只提示自行升级，不执行 `sysupgrade`；其他没有该节点的环境走 U-Boot 控制台。
+- bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂；原厂和 OpenWrt 6 分区使用同一份 `bootcmd`。
+- 第 5 步检测 `192.168.9.1:80` 需要本机同时有 `192.168.9.x` 地址；没有则设好 IP 后用浏览器打开 `http://192.168.9.1` 验证。
+- OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；密码登录需 `export F7005_SSH_PASS=...` 并安装 `sshpass`，不会把密码写进脚本。
+- env 是单副本，写坏只能 TTL；失败兜底仍是 TTL + TFTP initramfs，见教程第三至六章。
 
 ## 命令行工具
 
 ### f7005_menu.py
 
-推荐入口，封装了 telnet 登录、上传、写入、校验的完整流程。
+一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH，自动区分 5/6 分区。
+旧的 kernel2 / 40 MiB initramfs 步骤已移除。
 
 ### f7005_mtdrw.py
 
-只做 telnet 能可靠完成的事，所有写操作都需要 `--i-have-ttl`。
+只做连接通道能可靠完成的事，所有写操作都需要 `--i-have-ttl`。
 
 ```bash
 python3 f7005_mtdrw.py probe
-python3 f7005_mtdrw.py upload ./initramfs.itb /upgtempfile/initramfs.bin
-python3 f7005_mtdrw.py erase 0x3F00000 0x2800000 --i-have-ttl
-python3 f7005_mtdrw.py write 0x3F00000 /upgtempfile/initramfs.bin \
-    --len 40924236 --erase --i-have-ttl
-python3 f7005_mtdrw.py read 0x3F00000 0x2800000
-python3 f7005_mtdrw.py write-initramfs ./initramfs.itb --i-have-ttl
-python3 f7005_mtdrw.py write-kernel ./kernel.bin --i-have-ttl
+python3 f7005_mtdrw.py --transport ssh probe          # OpenWrt
+python3 f7005_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
+python3 f7005_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
+python3 f7005_mtdrw.py write 0x4C0000 /tmp/bootweb.img \
+    --len 135144 --erase --i-have-ttl
+python3 f7005_mtdrw.py read 0x4C0000 0x40000
 ```
+
+所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。
 
 ### f7005_env.py
 
 ```bash
 python3 f7005_env.py show                  # 解析并校验 env
+python3 f7005_env.py --transport ssh show  # OpenWrt
 python3 f7005_env.py backup                # 备份到 back/
 python3 f7005_env.py set-bootcmd           # 预览默认 bootcmd
 python3 f7005_env.py set-bootcmd --write --i-have-ttl
@@ -256,9 +269,9 @@ mtdrw <erase|write|read|info> <dev> [off] [len] [file]
 
 | 阶段 | 回退方式 |
 | --- | --- |
-| 第 4 步后、第 5 步前 | 重启仍进原厂；`kernel1` 未动 |
-| 第 5 步后、`ubiformat` 前 | `f7005_env.py restore back/env.orig.*.bin --write --i-have-ttl`，或 `set-bootcmd --value zxboot` |
-| `ubiformat` 之后 | TTL/编程器 + 原厂全片备份 |
+| 写 bootweb 后、写 bootcmd 前 | 重启仍走原 bootcmd；bootweb 区可再次覆盖 |
+| 写 bootcmd 后、bootweb 刷机前 | `f7005_env.py restore back/env.orig.*.bin --write --i-have-ttl`，或 `set-bootcmd --value zxboot` |
+| bootweb 写入 root/kernel 之后 | TTL/编程器 + 原厂全片备份 |
 
 脚本只备份 env 和计算 u-boot 指纹，**不自动做 256 MiB 全片备份**。如 initramfs 的 SSH 可用，可在刷机前拉取：
 
@@ -277,11 +290,13 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 - bootweb 加载地址改为 `0x93000000`、上传缓冲 120 MiB 后，旧 1.4.0 包（36,229,421 B，5 节点 DTB）已实机完整写入：上传 `ready` 后 `rootfs.ubi 30,146,560 B → kernel 7,282,324 B`，擦除/写入/回读校验 `2/2 success`，重启进入 7.3.4 系统，`/proc/mtd` 5 节点，`/dev/ubi0_1` overlay 可用 171.4 MiB，bootweb 自身 sha256 未变；
 - 缺 `dtb` 成员时从 FIT 内嵌 DTB 提取；分区名已改回原厂 `others`。
 
-旧 telnet 路径已验证：telnet 登录、env 解析与 CRC、`/upgtempfile` 上传、菜单第 1/2 步。
+旧 telnet 路径已验证：telnet 登录、env 解析与 CRC、设备侧上传。
+bootweb 网页上传路径已实机验证：浏览器选择标准 `sysupgrade.bin` 上传、确认、写入、重启均正常。
 
 **尚未验证：**
 
-- 旧 telnet 路径的第 4–6 步（写 kernel2、bootcmd 回退、initramfs 刷机）；
+- OpenWrt SSH 通道（密钥 / `sshpass`）尚未实机验证；
+- 新 bootstrap 菜单的写 bootweb、写 env、Reset 入口（第 1/3/4/5 步）尚未实机跑通，原厂和 OpenWrt 6 分区都未验证；
 - bootweb 报 `env needs_repair` 的原因；
 - `bootweb.bin` 的 Makefile 集成（目前手工生成）。
 
@@ -293,7 +308,7 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 2. env 单副本 128 KiB，写坏只能 TTL。
 3. `ubiformat` 后原厂 kernel1/2 被擦除，没有全片备份就无法软件回退。
 4. 光猫属于运营商资产，拆机/刷机可能影响保修、PON 认证和业务下发，请自行确认合规性。
-5. 脚本内硬编码了设备地址和 telnet 密码，公开仓库前建议改为环境变量或命令行参数。
+5. 脚本内仍硬编码原厂 telnet 密码 `Zte521`；OpenWrt SSH 不保存密码，密码只从 `F7005_SSH_PASS` 读取。
 
 ## 相关文档
 
@@ -301,5 +316,5 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 - [bootweb F7005 对齐文档（分区/包格式）](bootweb/docs/F7005-THIRD-PARTY-ZTE133-ALIGN-20261130.md)
 - [bootweb 接入任务清单与实机记录](zte133-openwrt/docs/BOOTWEB-P0-P2-TASKS-2026-11-30.md)
 - [固件源码评审](zte133-openwrt/docs/REVIEW-2026-11-30.md)
-- [Telnet 方案评审](flash-script/REVIEW-telnet-flash.md)
+- [刷机方案评审（bootweb + bootstrap）](flash-script/REVIEW-telnet-flash.md)
 - [mtdrw 使用说明](mtdrw/README.md)
