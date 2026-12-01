@@ -80,15 +80,81 @@ ssh root@<设备IP> 'DELAY=150 CTLTAG=K1 setsid sh /tmp/ctl/ctl-exec.sh &'
 旧 1.4.0 固件只有 5 个 MTD 分区，`mtd0(u-boot)`、`mtd1(others)` 是只读，且 vendor
 内核只支持 `kexec_file_load`，会忽略 `--dtb` / `--command-line`。因此额外提供：
 
-| 文件 | 作用 |
-| --- | --- |
-| `Image-diag` | 7.3.6 诊断内核，只改了 `ofpart_core.c`：忽略 DTB 的 `read-only`，让 mtd0/mtd1 在 initramfs 中可写 |
-| `initramfs-5p-root/` | 5 分区 writer 模板（静态 init + mtdrw），运行时由 `f7005_kexec.py` 放入 env/bootweb 并打包成 **未压缩 cpio** |
+| 文件/目录 | 作用 | 是否提交 |
+| --- | --- | --- |
+| `Image-diag` | 7.3.6 诊断内核，只改了 `ofpart_core.c`：忽略 DTB 的 `read-only`，让 mtd0/mtd1 在 initramfs 中可写 | 是（17 MB 预构建） |
+| `patches/0001-f7005-mtd-rw-diag.patch` | 上面那处内核补丁 | 是 |
+| `build-image-diag.sh` | 从 7.3.6 内核树重新构建 `Image-diag` | 是 |
+| `initramfs-5p-root/` | 5 分区 writer 模板：`init`、`init.c`、`mtdrw` | 是 |
+| `build-initramfs-root.sh` | 重新编译静态 `init` | 是 |
+| `flash-script/work/stage/initramfs-5p.cpio` | 运行时生成的最终 initramfs（含设备 env/bootweb） | 否（`work/` 被 gitignore） |
 
 `Image-diag` 仅用于安装 bootweb/env，**不能作为日常固件发布**。它只运行在 kexec
 内存中，写完自动重启回原系统。
 
-板端手动验证（PC 上 `python3 -m http.server` 提供文件）：
+### 原理
+
+```text
+原系统内核（5 分区，mtd0/mtd1 只读）
+  └─ kexec_file_load(Image-diag + initramfs)
+       └─ Image-diag 启动（仍用 live FDT，但忽略 read-only）
+            └─ initramfs 的 /init
+                 ├─ mtdrw 写 mtd1@0x1c0000  bootweb
+                 ├─ mtdrw 写 mtd0@0x280000  env
+                 ├─ 回读逐字节校验
+                 └─ reboot → 原厂 U-Boot → bootweb / 原系统
+```
+
+initramfs 不是固件，只是 RAM 里的临时根文件系统；掉电后消失。持久化的只有 NAND
+里的 bootweb 和 env。
+
+### Image-diag 怎么生成
+
+`Image-diag` 是 **7.3.6 内核 Image**，不是 1.4.0 的原内核。生成依赖：
+
+- `zte133-openwrt` OpenWrt 构建树（含 `build_dir/.../linux-7.3.6`，**不在本 git 仓库内**）
+- OpenWrt aarch64 musl 工具链 GCC 14.3.0
+- `make`、`patch`、`bc`（内核 `timeconst` 生成需要）
+
+命令：
+
+```
+bash flash-script/kexec-kit/build-image-diag.sh
+```
+
+脚本会临时应用补丁、执行 `make ARCH=arm64 CROSS_COMPILE=... Image`，把
+`arch/arm64/boot/Image` 复制成 `Image-diag`，退出时自动反向应用补丁。
+
+**如果没有内核源码/工具链，无法重新生成**；此时直接使用仓库里预构建的
+`Image-diag` 即可，`sha256sums-kit` 里有校验值。
+
+### initramfs.cpio 怎么生成
+
+模板 `initramfs-5p-root/` 里是编码后的静态程序，源码也在同目录：
+
+- `init.c`：挂载 `/proc`、`/sys`、`/dev`，按 label 找 `u-boot`/`others`，
+  执行 `mtdrw erase/write/read`，逐字节比较后 `reboot`
+- `mtdrw`：来自仓库根目录 `mtdrw/mtdrw.c`，`mtdrw/build.sh` 可重新编译
+
+重新编译 `init`：
+
+```
+bash flash-script/kexec-kit/build-initramfs-root.sh
+```
+
+最终 `initramfs-5p.cpio` 由 `f7005_kexec.py` 在运行时生成：复制模板，写入当前设备的
+`env.bin`、`bootweb.img` 和 `do-write`，执行：
+
+```
+cpio --null -o -H newc > initramfs-5p.cpio
+```
+
+依赖：Python 3、`cpio`。注意必须是**未压缩 cpio**，因为 7.3.6 内核没有开
+`CONFIG_RD_GZIP`。
+
+### 板端手动验证
+
+PC 上 `python3 -m http.server` 提供文件：
 
 ```
 cd /tmp/f7005-kexec

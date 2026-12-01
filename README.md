@@ -232,7 +232,10 @@ python3 f7005_menu.py
 OpenWrt 5 分区专用：读取当前 env，生成未压缩 initramfs，上传
 `kexec-kit/Image-diag`（7.3.6 诊断内核）并通过 `kexec_file_load` 启动，
 由 initramfs 写 `mtd0@0x280000` 和 `mtd1@0x1c0000`，回读校验后重启。
-`Image-diag` 只用于安装，禁止作为日常固件发布。
+`Image-diag` 只用于安装，禁止作为日常固件发布；它是预构建产物，重建需要
+`zte133-openwrt` 7.3.6 内核树和 OpenWrt aarch64 musl 工具链；
+`initramfs-5p.cpio` 由 Python + `cpio` 在运行时生成。
+完整原理、依赖和构建命令见 [kexec-kit/README.md](file:///home/doctor/code/zte133-flash/flash-script/kexec-kit/README.md)。
 
 ### f7005_mtdrw.py
 
