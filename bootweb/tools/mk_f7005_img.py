@@ -10,7 +10,7 @@ Usage:
   python3 tools/mk_f7005_img.py --timestamp 0   # reproducible, but a different hash
 
 The default timestamp reproduces the reference image recorded in README.md
-(131,392 B, whole-file CRC32 0x29FDD188, sha256 de1181ed...).
+(132,424 B, whole-file CRC32 0xCFBC27E4, sha256 dbb4c2cd...).
 """
 import argparse
 import os

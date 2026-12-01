@@ -459,8 +459,8 @@ bootweb 现在同时接受两种 root：
 ### 11.6 5 分区迁移顺序（2026-11-30 已执行）
 
 1. 重编固件（DTS 已改为 5 分区）和 bootweb 镜像；
-2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 131,392 B = `0x20140`，sha256 `de1181ed…999cea2`，整文件 CRC32 `0x29FDD188`）：
-   `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x20140`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x20140`（应为 `0x29FDD188`）；
+2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 132,424 B = `0x20548`，sha256 `dbb4c2cd…eb6c7209`，整文件 CRC32 `0xCFBC27E4`）：
+   `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x20548`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x20548`（应为 `0xCFBC27E4`）；
 3. 更新 `bootcmd`/`mtdparts` 并 `saveenv`；
 4. 重启时按住 Reset（或执行 `bootm 0x93000000 serve`）进入新 bootweb；
 5. 上传新 `sysupgrade.bin`，确认页应为 `rootfs.ubi → kernel` 两步，root 起点 `0x1700000`；
@@ -473,10 +473,10 @@ bootweb 现在同时接受两种 root：
 ### 11.7 0x93000000 / 120 MiB 实机验证（2026-11-30）
 
 - F7005 bootweb 链接/加载地址改为 `0x93000000`，上传缓冲改为 120 MiB；U-Boot 的 `bootcmd`/`bootweb` 已更新（kernel 载入地址统一为 `0x88000000`）并 `saveenv`，重复的 `bwsvc` 已删除。
-- 新镜像 131,392 B / 整文件 CRC32 `0x29FDD188` 写入 `0x4C0000`，U-Boot 回读 crc32 一致；Linux 内设备 sha256 `de1181ed…999cea2`。
+- 新镜像 132,424 B / 整文件 CRC32 `0xCFBC27E4` 写入 `0x4C0000`，U-Boot 回读 crc32 一致；Linux 内设备 sha256 `dbb4c2cd…eb6c7209`。
 - 新 bootweb `/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`（当时仍是整份 UBI 缓冲策略；流式版本改为 125829120，见下条）。
-- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）完成端到端写入：上传 `ready`（`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`），`/api/confirm` 后擦除/写入/回读 `2/2 success`，自动重启进入 Linux 7.3.4；`/proc/mtd` 为 5 节点，`/dev/ubi0_1`（rootfs_data）总 176.2 MiB、可用 171.4 MiB；`others` 内 bootweb sha256 仍为 `de1181ed…999cea2`。流式生成版本重复一次，结果一致。
-- 取消并重启后当前固件正常启动，`/proc/mtd` 为 5 个实际分区；`others`（无 `whole flash` 的 DTB 中为 `/dev/mtd1`，6 节点 DTB 中为 `/dev/mtd2`）偏移 `0x1C0000` 处 bootweb sha256 为 `de1181ed…999cea2`。
+- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）完成端到端写入：上传 `ready`（`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`），`/api/confirm` 后擦除/写入/回读 `2/2 success`，自动重启进入 Linux 7.3.4；`/proc/mtd` 为 5 节点，`/dev/ubi0_1`（rootfs_data）总 176.2 MiB、可用 171.4 MiB；`others` 内 bootweb sha256 仍为 `dbb4c2cd…eb6c7209`。流式生成版本重复一次，结果一致。
+- 取消并重启后当前固件正常启动，`/proc/mtd` 为 5 个实际分区；`others`（无 `whole flash` 的 DTB 中为 `/dev/mtd1`，6 节点 DTB 中为 `/dev/mtd2`）偏移 `0x1C0000` 处 bootweb sha256 为 `dbb4c2cd…eb6c7209`。
 - 2026-12-01 起的构建把 UBI 改为逐 PEB 流式生成（不再占用第二份缓冲），`max_squashfs_package` 从 `capacity/2` 改为 `capacity`（120 MiB）；同时按 F7005 实际布局解析 `0x280000` 的 env（标准 CRC、无 `envver`）：`/api/state` 返回 `env.known=true、needs_repair=false、crc_ok=true、ethaddr=54:2b:76:8b:0b:ea`，但仍不执行 env 修复。
 - 设备 env 已清理：删除 `tftpdstp`、`filesize`、`fileaddr`、`initrd_start/end`、`fdtcontroladdr`；保留 `bootargs` 作为 `CONFIG_CMDLINE_FORCE` 关闭时的兜底，并已 `saveenv`、重启验证。
 

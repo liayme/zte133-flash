@@ -33,9 +33,9 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 
 | 用途 | 文件 | 大小 | sha256 |
 | --- | --- | --- | --- |
-| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 131,328 B | `e677a9c9…d93bb14f` |
-| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 131,392 B | `de1181ed…999cea2` |
-| bootweb 程序（含流式 UBI 生成，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 131,392 B | `de1181ed…999cea2` |
+| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 132,360 B | `fc965722…b78fcfd6` |
+| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 132,424 B | `dbb4c2cd…eb6c7209` |
+| bootweb 程序（含流式 UBI 生成，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 132,424 B | `dbb4c2cd…eb6c7209` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5008b8a1…51be9680` |
@@ -153,7 +153,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 ### 4. 本次接入遇到的问题
 
 1. **TFTP 69 端口需要 root**：普通用户无法绑定 UDP 69，本次用 `sudo python3 flash-script/tftp_server.py out 69`。
-2. **`nand erase.part` 不可用**：该 U-Boot 未编入 mtdparts 支持，写 bootweb 需用裸偏移 `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x20140`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x20140`（应为 `0x29fdd188`）。
+2. **`nand erase.part` 不可用**：该 U-Boot 未编入 mtdparts 支持，写 bootweb 需用裸偏移 `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x20548`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x20548`（应为 `0xcfbc27e4`）。
 3. **`bootm ... serve` 必须用新读入的镜像**：先执行普通 `bootm` 会改写 RAM，第二次 bootm 报 `Wrong Image Format`。
 4. **fwtool CRC 口径**：bootweb 校验的是 `crc_run(..., 0xffffffff)`（无最终取反），不是标准 zlib 值；手工追加会 CRC mismatch，应使用 OpenWrt `staging_dir/host/bin/fwtool -I <meta.json> <tar>`。
 5. **metadata 设备列表重复**：OpenWrt `append-metadata` 生成重复的 `zte,f7005mv3`；bootweb 现容忍完全相同的重复项，无需手工去重（缺失或冲突仍拒绝）。

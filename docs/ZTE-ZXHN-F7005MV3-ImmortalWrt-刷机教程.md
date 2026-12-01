@@ -246,7 +246,7 @@ zte-ponctl status
 
 ### ▎ A.1 前提
 
-- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 131,392 B（`0x20140`），整文件 CRC32 `0x29FDD188`，写入后回读一致；
+- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 132,424 B（`0x20548`），整文件 CRC32 `0xCFBC27E4`，写入后回读一致；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
 - 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 
@@ -294,7 +294,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 - 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局实测 rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB；
 - 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x88000000 0x700000 0x1000000; bootm 0x88000000`（kernel 载入地址取 `0x88000000`，避开 `0x80200000` 向上的解压区与 `fdt_high=0x84000000`）。
-- bootweb 移到 `0x93000000`、上传缓冲扩为 120 MiB 后，`/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=125829120`（UBI 逐 PEB 流式生成，不再占用额外缓冲）；镜像 131,392 B / CRC32 `0x29FDD188` 写入 `0x4C0000` 并回读一致，设备内 sha256 `de1181ed…999cea2`；旧 1.4.0 包（36,229,421 B，5 节点 DTB）已完成端到端实测：上传 `ready` 后确认写入，`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`，擦除/写入/回读 `2/2 success`，重启进入 Linux 7.3.4，`/proc/mtd` 5 节点，`/dev/ubi0_1` overlay 可用 171.4 MiB。注意其 DTB 没有 `whole flash`，刷入后 `/proc/mtd` 只有 5 行，`mtdrw` 依赖的 `/dev/mtd0` 绝对偏移方式会失效。
+- bootweb 移到 `0x93000000`、上传缓冲扩为 120 MiB 后，`/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=125829120`（UBI 逐 PEB 流式生成，不再占用额外缓冲）；镜像 132,424 B / CRC32 `0xCFBC27E4` 写入 `0x4C0000` 并回读一致，设备内 sha256 `dbb4c2cd…eb6c7209`；旧 1.4.0 包（36,229,421 B，5 节点 DTB）已完成端到端实测：上传 `ready` 后确认写入，`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`，擦除/写入/回读 `2/2 success`，重启进入 Linux 7.3.4，`/proc/mtd` 5 节点，`/dev/ubi0_1` overlay 可用 171.4 MiB。注意其 DTB 没有 `whole flash`，刷入后 `/proc/mtd` 只有 5 行，`mtdrw` 依赖的 `/dev/mtd0` 绝对偏移方式会失效。
 
 ### ▎ A.6 本次遇到的问题
 
