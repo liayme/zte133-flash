@@ -97,7 +97,9 @@ def save_env(key, value):
 ensure_env_file()
 load_env_file()
 _SSH_PASS_CACHE = None
-MTDRW = Path(os.environ.get("F7005_MTDRW", Path(__file__).resolve().parent.parent / "mtdrw" / "mtdrw"))
+_LOCAL_MTDRW = Path(__file__).resolve().parent / "mtdrw"
+MTDRW = _LOCAL_MTDRW if _LOCAL_MTDRW.is_file() else Path(
+    os.environ.get("F7005_MTDRW", _LOCAL_MTDRW))
 
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 
