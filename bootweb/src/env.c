@@ -82,11 +82,11 @@ static void mac_from_token(const char *token,char out[18]) {
     }
     out[17]=0;
 }
-int bw_env_check(const struct bw_port *p,void *work,size_t work_bytes,
-                 struct bw_env_status *st,char error[BW_ERROR_SIZE]) {
+int bw_env_check_at(const struct bw_port *p,uint32_t off,void *work,size_t work_bytes,
+                    struct bw_env_status *st,int require_envver,char error[BW_ERROR_SIZE]) {
     uint8_t *buf=work;uint32_t stored;
     if(!p||!p->read||!st||!buf||work_bytes<ENV_SIZE)return bw_fail(error,"env check needs a 128 KiB read buffer");
-    if(p->read(p->context,ENV_OFF,buf,ENV_SIZE))return bw_fail(error,"env block read failed");
+    if(p->read(p->context,off,buf,ENV_SIZE))return bw_fail(error,"env block read failed");
     bw_zero(st,sizeof(*st));
     if(all_byte(buf,ENV_SIZE,0xff)||all_byte(buf,ENV_SIZE,0x00)) {
         st->needs_repair=1;return 0;
@@ -95,11 +95,15 @@ int bw_env_check(const struct bw_port *p,void *work,size_t work_bytes,
     st->crc_stored=stored;st->crc_calc=bw_crc32(buf+4,ENV_SIZE-4);
     st->crc_ok=stored==st->crc_calc;
     {const char *v=value(buf,"envver",6);
-     st->version_ok=v&&same(v,"1");}
+     st->version_ok=require_envver?(v&&same(v,"1")):1;}
     {const char *m=value(buf,"ethaddr",7);
      if(m&&text_len(m)>=17)bw_copy(st->ethaddr,m,17);}
     st->needs_repair=!st->crc_ok||!st->version_ok;
     return 0;
+}
+int bw_env_check(const struct bw_port *p,void *work,size_t work_bytes,
+                 struct bw_env_status *st,char error[BW_ERROR_SIZE]) {
+    return bw_env_check_at(p,ENV_OFF,work,work_bytes,st,1,error);
 }
 int bw_env_needs_service(const struct bw_port *p,void *work,size_t work_bytes) {
     struct bw_env_status st;char error[BW_ERROR_SIZE];error[0]=0;

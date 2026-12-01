@@ -69,8 +69,9 @@ static void state(struct server *s,int fd,int code) {
     append(&o,"\",\"id\":\"");number(&o,s->task.id);append(&o,"\",\"error\":\"");append(&o,s->task.error);
     append(&o,"\",\"phase\":\"");append(&o,s->phase);append(&o,"\",\"done\":");number(&o,s->done);append(&o,",\"total\":");number(&o,s->total);
     append(&o,",\"upload_capacity\":");number(&o,(uint32_t)s->p->upload_capacity);
-    /* The generated UBI roughly doubles the squashfs root footprint. */
-    append(&o,",\"max_squashfs_package\":");number(&o,(uint32_t)(s->p->upload_capacity/2));
+    /* The UBI stream is generated PEB by PEB while writing, so the package is
+     * only limited by the upload buffer; the 233 MiB root partition is larger. */
+    append(&o,",\"max_squashfs_package\":");number(&o,(uint32_t)s->p->upload_capacity);
     append(&o,",\"can_confirm\":");append(&o,enabled(s)?"true":"false");
     append(&o,",\"can_reboot\":");append(&o,s->task.state==BW_QUEUED||s->task.state==BW_WRITING||
         !s->p->reboot||(s->p->nand.capabilities&BW_REQUIRED)!=BW_REQUIRED?"false":"true");
@@ -202,10 +203,14 @@ int bw_serve(struct bw_platform *p) {
     s.writer.context=&s;s.writer.capabilities=p->nand.capabilities;s.writer.is_bad=bad;s.writer.read=read_nand;
     s.writer.erase=erase;s.writer.write_page=write_page;s.writer.verify_boot=verify_boot;s.writer.watchdog=watchdog;s.writer.progress=report_progress;
     bw_zero(&s.env,sizeof(s.env));s.env.needs_repair=1;
-    /* The F7005 env lives at 0x280000 and needs its own bootcmd/mtdparts
-     * template, which is not written until the erase window is measured.
-     * Layout 4 therefore reports env as unknown and never repairs it. */
-    if(p->layout!=BW_LAYOUT_F7005) {
+    /* The F7005 env is a standard CRC block at 0x280000 without envver. Check
+     * it read-only for display; the built-in repair template is D840N-only, so
+     * the F7005 env is never repaired here. */
+    if(p->layout==BW_LAYOUT_F7005) {
+        char env_error[BW_ERROR_SIZE];env_error[0]=0;
+        s.env_known=!bw_env_check_at(&s.writer,BW_ENV_F7005_OFFSET,p->scratch,
+                                     p->scratch_capacity,&s.env,0,env_error);
+    } else {
         {char env_error[BW_ERROR_SIZE];env_error[0]=0;
          s.env_known=!bw_env_check(&s.writer,p->scratch,p->scratch_capacity,&s.env,env_error);}
         /* 方案 B（2026-11-08）：env 是哨兵/坏时自动修复，浏览器刷机无需手动点按钮。

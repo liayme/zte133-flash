@@ -18,7 +18,7 @@
 #define UBI_LAYOUT_PEBS   2u
 #define UBI_MAX_VOLUMES   128u
 #define UBI_VTBL_RECORD   172u
-#define UBI_VTBL_SIZE     (UBI_MAX_VOLUMES * UBI_VTBL_RECORD)
+#define UBI_VTBL_SIZE     BW_UBI_VTBL_SIZE
 #define UBI_LAYOUT_ID     0x7fffefffu
 #define UBI_STATIC        2u
 #define UBI_DYNAMIC       1u
@@ -98,52 +98,61 @@ size_t bw_ubi_length(size_t root_len,uint32_t peb_count) {
     if(pebs+UBI_LAYOUT_PEBS>peb_count)return 0;
     return (UBI_LAYOUT_PEBS+pebs)*UBI_PEB_SIZE;
 }
-int bw_ubi_build(const void *root,size_t root_len,uint32_t peb_count,
-                 void *out,size_t out_capacity,size_t *out_len,
-                 char error[BW_ERROR_SIZE]) {
-    uint8_t vtbl[UBI_VTBL_SIZE];
-    uint8_t *dst=out;
-    uint32_t image_seq,rootfs_pebs,data_pebs,i;
-    size_t done=0,need;
+int bw_ubi_plan_init(struct bw_ubi_plan *pl,const void *root,size_t root_len,
+                     uint32_t peb_count,size_t *stream_len,char error[BW_ERROR_SIZE]) {
+    uint32_t i;
     if(error)error[0]=0;
-    if(!root||!out||!out_len||root_len<4)return bw_fail(error,"empty squashfs root");
+    if(stream_len)*stream_len=0;
+    if(!pl||!root||!stream_len||root_len<4)return bw_fail(error,"empty squashfs root");
     if(!bw_equal(root,"hsqs",4))return bw_fail(error,"root is not a squashfs image");
     if(!peb_count||peb_count<=UBI_LAYOUT_PEBS+UBI_RESERVE_PEBS+1)
         return bw_fail(error,"UBI partition is too small");
-    rootfs_pebs=(uint32_t)((root_len+UBI_LEB_SIZE-1)/UBI_LEB_SIZE);
-    if(rootfs_pebs>peb_count-UBI_LAYOUT_PEBS-UBI_RESERVE_PEBS-1)
+    pl->root=root;pl->root_len=root_len;
+    pl->rootfs_pebs=(uint32_t)((root_len+UBI_LEB_SIZE-1)/UBI_LEB_SIZE);
+    if(pl->rootfs_pebs>peb_count-UBI_LAYOUT_PEBS-UBI_RESERVE_PEBS-1)
         return bw_fail(error,"rootfs does not fit the UBI partition");
-    data_pebs=peb_count-UBI_LAYOUT_PEBS-rootfs_pebs-UBI_RESERVE_PEBS;
-    if(!data_pebs)return bw_fail(error,"no space left for rootfs_data");
-    need=((size_t)UBI_LAYOUT_PEBS+rootfs_pebs)*UBI_PEB_SIZE;
-    if(need>out_capacity)return bw_fail(error,"UBI work buffer is too small");
+    pl->data_pebs=peb_count-UBI_LAYOUT_PEBS-pl->rootfs_pebs-UBI_RESERVE_PEBS;
+    if(!pl->data_pebs)return bw_fail(error,"no space left for rootfs_data");
     /*
      * Derive the image sequence from the payload: a reflash of a different
      * rootfs gets a different sequence, so UBI detects a half-written image
      * instead of mixing headers from two builds.
      */
-    image_seq=bw_crc32_ubi(root,root_len);
-    if(!image_seq)image_seq=1;
-    bw_zero(vtbl,sizeof(vtbl));
+    pl->image_seq=bw_crc32_ubi(root,root_len);
+    if(!pl->image_seq)pl->image_seq=1;
+    bw_zero(pl->vtbl,sizeof(pl->vtbl));
     for(i=0;i<UBI_MAX_VOLUMES;i++)
-        be32(vtbl+(size_t)i*UBI_VTBL_RECORD+168,
-             bw_crc32_ubi(vtbl+(size_t)i*UBI_VTBL_RECORD,168));
-    vtbl_record(vtbl+0*UBI_VTBL_RECORD,rootfs_pebs,UBI_STATIC,"rootfs",0);
-    vtbl_record(vtbl+1*UBI_VTBL_RECORD,data_pebs,UBI_DYNAMIC,"rootfs_data",0);
-    peb(dst+0*UBI_PEB_SIZE,image_seq,UBI_DYNAMIC,UBI_LAYOUT_ID,0,0,0,0,
-        UBI_COMPAT_REJECT,vtbl,UBI_VTBL_SIZE);
-    peb(dst+1*UBI_PEB_SIZE,image_seq,UBI_DYNAMIC,UBI_LAYOUT_ID,1,0,0,0,
-        UBI_COMPAT_REJECT,vtbl,UBI_VTBL_SIZE);
-    for(i=0;i<rootfs_pebs;i++) {
-        size_t chunk=root_len-done;
-        uint32_t crc;
+        be32(pl->vtbl+(size_t)i*UBI_VTBL_RECORD+168,
+             bw_crc32_ubi(pl->vtbl+(size_t)i*UBI_VTBL_RECORD,168));
+    vtbl_record(pl->vtbl+0*UBI_VTBL_RECORD,pl->rootfs_pebs,UBI_STATIC,"rootfs",0);
+    vtbl_record(pl->vtbl+1*UBI_VTBL_RECORD,pl->data_pebs,UBI_DYNAMIC,"rootfs_data",0);
+    *stream_len=((size_t)UBI_LAYOUT_PEBS+pl->rootfs_pebs)*UBI_PEB_SIZE;
+    return 0;
+}
+void bw_ubi_plan_peb(const struct bw_ubi_plan *pl,uint32_t index,void *out) {
+    uint8_t *dst=out;
+    if(index<UBI_LAYOUT_PEBS) {
+        peb(dst,pl->image_seq,UBI_DYNAMIC,UBI_LAYOUT_ID,index,0,0,0,
+            UBI_COMPAT_REJECT,pl->vtbl,UBI_VTBL_SIZE);
+    } else {
+        uint32_t lnum=index-UBI_LAYOUT_PEBS;
+        size_t done=(size_t)lnum*UBI_LEB_SIZE,chunk=pl->root_len-done;
         if(chunk>UBI_LEB_SIZE)chunk=UBI_LEB_SIZE;
-        crc=bw_crc32_ubi((const uint8_t *)root+done,chunk);
-        peb(dst+((size_t)UBI_LAYOUT_PEBS+i)*UBI_PEB_SIZE,image_seq,UBI_STATIC,
-            0,i,(uint32_t)chunk,rootfs_pebs,crc,0,
-            (const uint8_t *)root+done,chunk);
-        done+=chunk;
+        peb(dst,pl->image_seq,UBI_STATIC,0,lnum,(uint32_t)chunk,pl->rootfs_pebs,
+            bw_crc32_ubi(pl->root+done,chunk),0,pl->root+done,chunk);
     }
+}
+int bw_ubi_build(const void *root,size_t root_len,uint32_t peb_count,
+                 void *out,size_t out_capacity,size_t *out_len,
+                 char error[BW_ERROR_SIZE]) {
+    struct bw_ubi_plan pl;
+    size_t need=0,i;
+    if(error)error[0]=0;
+    if(!root||!out||!out_len)return bw_fail(error,"empty squashfs root");
+    if(bw_ubi_plan_init(&pl,root,root_len,peb_count,&need,error))return -1;
+    if(need>out_capacity)return bw_fail(error,"UBI work buffer is too small");
+    for(i=0;i<need;i+=UBI_PEB_SIZE)
+        bw_ubi_plan_peb(&pl,(uint32_t)(i/UBI_PEB_SIZE),(uint8_t *)out+i);
     *out_len=need;
     return 0;
 }

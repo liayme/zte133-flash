@@ -106,7 +106,7 @@ sysupgrade-zte_f7005mv3/
 
 元数据要求：`metadata_version=1.1`、`version.board=zte_f7005mv3`、`version.target=zte/zx279133`、`supported_devices` 含 `zte,f7005mv3`；完全相同的重复项会被容忍。若 `kernel` 是 legacy uImage 而非 FIT，则必须提供独立的 `dtb` 成员。
 
-整包 ≤ **120 MiB**（设备端上传缓冲）；squashfs 根还要在缓冲尾部生成 UBI，实际安全上限约 **60 MB**。
+整包 ≤ **120 MiB**（设备端上传缓冲）；squashfs 根逐 PEB 流式生成 UBI，不再需要第二份缓冲，因此整包上限即约 **120 MiB**（root 还须放得下 233 MiB UBI 分区，远大于此）。
 
 ---
 
@@ -293,7 +293,7 @@ saveenv
 
 | 项 | 上限 | 超限后果 |
 | --- | --- | --- |
-| 整包（bootweb.bin） | 120 MiB 缓冲；squashfs 约 60 MB | 超出缓冲或包+UBI 放不下时拒绝上传 |
+| 整包（bootweb.bin） | 120 MiB 缓冲；squashfs 根流式生成 UBI | 超出缓冲时拒绝上传 |
 | kernel 成员 | 16 MiB | 校验失败 |
 | root | 裸 squashfs（标准 `sysupgrade.bin`，设备端生成 UBI）或预构建 `rootfs.ubi`（233 MiB 内、128 KiB 对齐、`UBI#` 开头） | 校验失败 |
 | bootweb 镜像 | 256 KiB（others 尾部） | U-Boot 读取/启动失败 |
@@ -329,7 +329,7 @@ saveenv
    dtc -I dtb -O dts -o - <dtb 文件> | sed -n '/partitions {/,/};/p'
    ```
    逐项核对 8 个 label、offset、size、read-only、顺序。
-6. **体积**：`ls -l <包>` ≤ 120 MiB（squashfs 根约 ≤60 MB，需给生成的 UBI 留空间）；kernel ≤16 MiB；dtb 仅需通过布局校验（不再受槽位大小限制）。
+6. **体积**：`ls -l <包>` ≤ 120 MiB（squashfs 根流式生成 UBI，无需额外留空间）；kernel ≤16 MiB；dtb 仅需通过布局校验（不再受槽位大小限制）。
 7. **元数据**：`tail -c 512 <包> | strings | grep -E 'metadata_version|board|target|supported'`，确认 board/target/devices。
 
 ## 7. 上板联调顺序
@@ -450,7 +450,7 @@ bootweb 现在同时接受两种 root：
 | 5 分区布局 | bootweb 移入 others 尾部 `0x4C0000`，kernel 下移到 `0x700000`，ubi 扩为 233 MiB；DTS/bootweb 校验/写窗口/bootcmd 均已同步。`0x4C0000..0x500000` 实测全 `0xFF`，others 分区坏块数 0。**已实机验证**：rootfs_data 1760 LEB，overlay 可用 190.2 MiB |
 | whole flash 校验 | 5 个实际分区必需且逐项校验；`whole flash` 视图可有可无，bootweb 忽略，不再因缺少该节点拒收 5 节点 DTB |
 | bootweb 加载地址 | F7005 改为 `0x93000000`（D840N 仍 `0x98000000`），bootcmd/`serve` 命令同步；120 MiB 缓冲落在实测窗口 `0x93000000..0x9D6F9000` 内。已实机验证 |
-| 上传缓冲 | `BW_UPLOAD_BYTES` 24 MiB → 120 MiB；squashfs 包约 ≤60 MB（需同时生成 UBI），页面显示上限。已用 1.4.0 的 36.2 MB 包完成端到端写入验证 |
+| 上传缓冲 | `BW_UPLOAD_BYTES` 24 MiB → 120 MiB；UBI 改为逐 PEB 流式生成，整包上限约 120 MiB，页面按 `upload_capacity` 显示。已用 1.4.0 的 36.2 MB 包完成端到端写入验证 |
 
 分区改名后，建议同步更新 U-Boot 环境中的 `mtdparts`（仅保持环境一致，内核以 DTB 为准）；`/proc/mtd` 中 mtd2 将显示 `others`，不再有独立的 u-boot-env/bootweb 节点。旧固件的 DTB 仍是 `bootflags`，新 bootweb 会拒收，需重新构建后再刷。
 
@@ -459,8 +459,8 @@ bootweb 现在同时接受两种 root：
 ### 11.6 5 分区迁移顺序（2026-11-30 已执行）
 
 1. 重编固件（DTS 已改为 5 分区）和 bootweb 镜像；
-2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 130,888 B = `0x1FF48`，sha256 `20fd2c22…e2f3e91`，整文件 CRC32 `0x831A0CD6`）：
-   `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x1ff48`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x1ff48`（应为 `0x831A0CD6`）；
+2. U-Boot 下先把新 bootweb 写到 `0x4C0000`（当前镜像 131,392 B = `0x20140`，sha256 `de1181ed…999cea2`，整文件 CRC32 `0x29FDD188`）：
+   `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x20140`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x20140`（应为 `0x29FDD188`）；
 3. 更新 `bootcmd`/`mtdparts` 并 `saveenv`；
 4. 重启时按住 Reset（或执行 `bootm 0x93000000 serve`）进入新 bootweb；
 5. 上传新 `sysupgrade.bin`，确认页应为 `rootfs.ubi → kernel` 两步，root 起点 `0x1700000`；
@@ -473,10 +473,12 @@ bootweb 现在同时接受两种 root：
 ### 11.7 0x93000000 / 120 MiB 实机验证（2026-11-30）
 
 - F7005 bootweb 链接/加载地址改为 `0x93000000`，上传缓冲改为 120 MiB；U-Boot 的 `bootcmd`/`bootweb` 已更新（kernel 载入地址统一为 `0x88000000`）并 `saveenv`，重复的 `bwsvc` 已删除。
-- 新镜像 130,888 B / 整文件 CRC32 `0x831A0CD6` 写入 `0x4C0000`，U-Boot 回读 crc32 一致；Linux 内设备 sha256 `20fd2c22…e2f3e91`。
-- 新 bootweb `/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`。
-- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）完成端到端写入：上传 `ready`（`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`），`/api/confirm` 后擦除/写入/回读 `2/2 success`，自动重启进入 Linux 7.3.4；`/proc/mtd` 为 5 节点，`/dev/ubi0_1`（rootfs_data）总 176.2 MiB、可用 171.4 MiB；`others` 内 bootweb sha256 仍为 `20fd2c22…e2f3e91`。
-- 取消并重启后当前固件正常启动，`/proc/mtd` 为 5 个实际分区；`others`（无 `whole flash` 的 DTB 中为 `/dev/mtd1`，6 节点 DTB 中为 `/dev/mtd2`）偏移 `0x1C0000` 处 bootweb sha256 为 `20fd2c22…e2f3e91`。
+- 新镜像 131,392 B / 整文件 CRC32 `0x29FDD188` 写入 `0x4C0000`，U-Boot 回读 crc32 一致；Linux 内设备 sha256 `de1181ed…999cea2`。
+- 新 bootweb `/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`（当时仍是整份 UBI 缓冲策略；流式版本改为 125829120，见下条）。
+- 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）完成端到端写入：上传 `ready`（`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`），`/api/confirm` 后擦除/写入/回读 `2/2 success`，自动重启进入 Linux 7.3.4；`/proc/mtd` 为 5 节点，`/dev/ubi0_1`（rootfs_data）总 176.2 MiB、可用 171.4 MiB；`others` 内 bootweb sha256 仍为 `de1181ed…999cea2`。流式生成版本重复一次，结果一致。
+- 取消并重启后当前固件正常启动，`/proc/mtd` 为 5 个实际分区；`others`（无 `whole flash` 的 DTB 中为 `/dev/mtd1`，6 节点 DTB 中为 `/dev/mtd2`）偏移 `0x1C0000` 处 bootweb sha256 为 `de1181ed…999cea2`。
+- 2026-12-01 起的构建把 UBI 改为逐 PEB 流式生成（不再占用第二份缓冲），`max_squashfs_package` 从 `capacity/2` 改为 `capacity`（120 MiB）；同时按 F7005 实际布局解析 `0x280000` 的 env（标准 CRC、无 `envver`）：`/api/state` 返回 `env.known=true、needs_repair=false、crc_ok=true、ethaddr=54:2b:76:8b:0b:ea`，但仍不执行 env 修复。
+- 设备 env 已清理：删除 `tftpdstp`、`filesize`、`fileaddr`、`initrd_start/end`、`fdtcontroladdr`；保留 `bootargs` 作为 `CONFIG_CMDLINE_FORCE` 关闭时的兜底，并已 `saveenv`、重启验证。
 
 ### 11.8 U-Boot 环境变量核对（2026-11-30）
 

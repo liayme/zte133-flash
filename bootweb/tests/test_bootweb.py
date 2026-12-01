@@ -266,6 +266,26 @@ class EnvTests(EngineHarness, unittest.TestCase):
         self.assertIn("gate is locked", error.value.decode())
         self.assertEqual(nand.events, [])
 
+    def test_f7005_env_at_0x280000_without_envver_is_clean(self):
+        # The vendor F7005 env is a plain CRC block at 0x280000 with no envver.
+        nand = SparseNand(nand_seed(), capabilities=0x1ff)
+        body = (b"baudrate=115200\0"
+                b"bootcmd=nand read 0x93000000 0x4c0000 0x40000\0"
+                b"ethaddr=54:2b:76:8b:0b:ea\0")
+        env = bytearray(b"\xff" * 0x20000)
+        env[4:4 + len(body)] = body
+        env[0:4] = struct.pack("<I", zlib.crc32(bytes(env[4:])) & 0xffffffff)
+        nand.blocks[0x280000] = env
+        status, error = EnvStatus(), C.create_string_buffer(192)
+        rc = self.core.lib.bw_env_check_at(C.byref(nand.port), 0x280000,
+                                           C.create_string_buffer(0x20000), 0x20000,
+                                           C.byref(status), 0, error)
+        self.assertEqual(rc, 0, error.value.decode())
+        self.assertTrue(status.crc_ok)
+        self.assertTrue(status.version_ok)
+        self.assertFalse(status.needs_repair)
+        self.assertEqual(status.ethaddr.decode(), "54:2b:76:8b:0b:ea")
+
 
 class EngineTests(EngineHarness, unittest.TestCase):
     def test_test_and_production_profiles_cannot_mix(self):

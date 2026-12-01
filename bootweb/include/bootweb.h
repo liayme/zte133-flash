@@ -114,8 +114,8 @@ struct bw_result {
     char package_sha256[65];
     struct bw_span writes[3];
     /* A stock sysupgrade.bin carries a raw squashfs "root". When this flag is
-     * set, bw_execute() builds rootfs.ubi in the caller's ubi_work buffer and
-     * writes that instead of writes[0].data_offset. */
+     * set, bw_execute() streams the generated rootfs.ubi PEB by PEB while
+     * writing; no second full image is held in RAM. */
     uint32_t root_generated, reserved0;
     uint64_t root_source_offset, root_source_length;
 };
@@ -170,7 +170,10 @@ BW_API int bw_execute(const void *, size_t, const char *base_hash, uint32_t layo
 
 /* U-Boot env block at 0x180000 (128 KiB). Check is read-only; repair rewrites
  * the whole block from the built-in template, keeping a valid per-unit MAC or
- * minting one under f4:a2 from the device token. */
+ * minting one under f4:a2 from the device token. The F7005 keeps its env at
+ * 0x280000 and has no envver marker, so it uses bw_env_check_at() with
+ * require_envver=0 and is never repaired. */
+#define BW_ENV_F7005_OFFSET 0x280000u
 struct bw_env_status {
     uint32_t crc_ok, version_ok, needs_repair;
     uint32_t crc_stored, crc_calc;
@@ -178,6 +181,9 @@ struct bw_env_status {
 };
 BW_API int bw_env_check(const struct bw_port *, void *scratch, size_t scratch_bytes,
                         struct bw_env_status *, char error[BW_ERROR_SIZE]);
+BW_API int bw_env_check_at(const struct bw_port *, uint32_t offset, void *scratch,
+                           size_t scratch_bytes, struct bw_env_status *,
+                           int require_envver, char error[BW_ERROR_SIZE]);
 /* 1 when the block is unreadable/broken, or the MAC is still the factory
  * sentinel: the boot entry gate then starts the service without a button. */
 BW_API int bw_env_needs_service(const struct bw_port *, void *scratch, size_t scratch_bytes);

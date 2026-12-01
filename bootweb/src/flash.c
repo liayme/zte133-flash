@@ -43,8 +43,10 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
                void *work,size_t work_bytes,void *ubi_work,size_t ubi_work_bytes,
                char error[BW_ERROR_SIZE]) {
     const uint8_t *data=v;uint8_t *scratch=work,bad[BW_FLASH_SIZE/BW_ERASE_SIZE];
-    struct bw_result r;char before[4][65]={{0}},after[4][65]={{0}},actual[65];unsigned i;
+    struct bw_result r;char before[4][65]={{0}},after[4][65]={{0}},actual[65];
+    char generated_sha[65]={0};struct bw_ubi_plan ubi_plan;unsigned i;
     const struct bw_layout_info *li=bw_layout_info(layout);
+    (void)ubi_work;(void)ubi_work_bytes;
     if(!error)return -1;error[0]=0;
     if(!p||!scratch||work_bytes<BW_ERASE_SIZE||!p->is_bad||!p->read||!p->erase||!p->write_page)
         return bw_fail(error,"incomplete verified NAND adapter/scratch");
@@ -55,14 +57,14 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
     if(bw_validate(data,n,base,layout,&r,error))return -1;
     if(r.root_generated) {
         size_t generated=0;
-        if(!ubi_work||!ubi_work_bytes)
-            return bw_fail(error,"squashfs root needs a UBI work buffer");
-        if(bw_ubi_build(data+r.root_source_offset,(size_t)r.root_source_length,
-                        li->root_capacity/BW_ERASE_SIZE,ubi_work,ubi_work_bytes,
-                        &generated,error))return -1;
+        /* The UBI stream is generated PEB by PEB during the write phase; the
+         * root stays in the upload buffer and no second full image is needed,
+         * so the package limit is the upload buffer itself. */
+        if(bw_ubi_plan_init(&ubi_plan,data+r.root_source_offset,
+                            (size_t)r.root_source_length,
+                            li->root_capacity/BW_ERASE_SIZE,&generated,error))return -1;
         if(generated>li->root_capacity)return bw_fail(error,"generated UBI exceeds root partition");
         r.writes[0].data_offset=0;r.writes[0].length=generated;
-        bw_sha256(ubi_work,generated,r.writes[0].sha256);
     }
     if(r.kind==BW_UBOOT&&(p->capabilities&(BW_CAP_SERIAL_RESCUE|BW_CAP_BOOT_CONTAINER))!=
        (BW_CAP_SERIAL_RESCUE|BW_CAP_BOOT_CONTAINER))return bw_fail(error,"serial rescue/vendor boot-container gates are locked");
@@ -89,6 +91,8 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
     }
     for(i=0;i<r.count;i++) {
         const struct bw_span *s=&r.writes[i];uint32_t off,page;size_t done=0;struct bw_hash h;
+        int stream=(i==0&&r.root_generated);
+        const char *expect=s->sha256;
         progress(p,"erase",0,s->capacity);
         for(off=s->offset;off<s->offset+s->capacity;off+=BW_ERASE_SIZE) {
             if(!bad[off/BW_ERASE_SIZE]) {
@@ -99,19 +103,30 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
             progress(p,"erase",off-s->offset+BW_ERASE_SIZE,s->capacity);
         }
         progress(p,"write",0,(uint32_t)s->length);
+        if(stream)bw_hash_init(&h); /* expected digest of the generated stream */
         for(off=s->offset;off<s->offset+s->capacity&&done<s->length;off+=BW_ERASE_SIZE) {
             if(bad[off/BW_ERASE_SIZE])continue;
+            if(stream) {
+                bw_ubi_plan_peb(&ubi_plan,(uint32_t)(done/BW_ERASE_SIZE),scratch);
+                bw_hash_add(&h,scratch,BW_ERASE_SIZE);
+            }
             for(page=0;page<BW_ERASE_SIZE&&done<s->length;page+=BW_PAGE_SIZE) {
-                size_t z=(size_t)s->length-done,j;if(z>BW_PAGE_SIZE)z=BW_PAGE_SIZE;
-                for(j=0;j<BW_PAGE_SIZE;j++)scratch[j]=0xff;
-                bw_copy(scratch,(i==0&&r.root_generated?((const uint8_t *)ubi_work):data)+s->data_offset+done,z);kick(p);
-                if(!allowed(s,off+page,BW_PAGE_SIZE,li)||p->write_page(p->context,off+page,scratch)) {
+                size_t z=(size_t)s->length-done,j;const uint8_t *src;
+                if(z>BW_PAGE_SIZE)z=BW_PAGE_SIZE;
+                if(stream)src=scratch+page;
+                else {
+                    for(j=0;j<BW_PAGE_SIZE;j++)scratch[j]=0xff;
+                    bw_copy(scratch,data+s->data_offset+done,z);src=scratch;
+                }
+                kick(p);
+                if(!allowed(s,off+page,BW_PAGE_SIZE,li)||p->write_page(p->context,off+page,src)) {
                     bw_fail(error,"NAND page write failed; manual recovery required");goto audit;
                 }
                 done+=z;
             }
             progress(p,"write",(uint32_t)done,(uint32_t)s->length);
         }
+        if(stream) {bw_hash_end(&h,generated_sha);expect=generated_sha;}
         bw_hash_init(&h);done=0;
         for(off=s->offset;off<s->offset+s->capacity&&done<s->length;off+=BW_ERASE_SIZE) {
             size_t z=(size_t)s->length-done;if(z>BW_ERASE_SIZE)z=BW_ERASE_SIZE;
@@ -121,7 +136,7 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
             progress(p,"verify",(uint32_t)done,(uint32_t)s->length);
         }
         bw_hash_end(&h,actual);
-        if(!bw_string(actual,s->sha256)) {bw_fail(error,"NAND readback SHA256 mismatch");goto audit;}
+        if(!bw_string(actual,expect)) {bw_fail(error,"NAND readback SHA256 mismatch");goto audit;}
     }
 audit:
     /* Attempt this even after an erase/write/readback error. A failed update

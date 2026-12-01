@@ -39,20 +39,12 @@ int bw_task_cancel(struct bw_task *t,const char *token) {
 }
 int bw_task_run(struct bw_task *t,const struct bw_port *p,void *work,size_t n) {
     char digest[65];
-    size_t ubi_off=0;
     if(t->state!=BW_QUEUED)return bw_fail(t->error,"no queued task (never replay completed flash)");
     t->state=BW_WRITING;
     bw_sha256(t->buffer,t->received,digest);
     if(!bw_equal(digest,t->result.package_sha256,65)) {t->state=BW_FAILED;return bw_fail(t->error,"frozen upload changed after confirmation");}
-    /* A raw squashfs root is converted in the free tail of the frozen upload
-     * buffer, so no extra heap is required on the device. A prebuilt UBI root
-     * needs no scratch. */
-    if(t->result.root_generated) {
-        ubi_off=(t->received+BW_ERASE_SIZE-1)&~(size_t)(BW_ERASE_SIZE-1);
-        if(ubi_off>=t->capacity) {t->state=BW_FAILED;return bw_fail(t->error,"no room for generated UBI image");}
-    }
-    if(bw_execute(t->buffer,t->received,t->base,t->layout,p,work,n,
-                  t->result.root_generated?t->buffer+ubi_off:0,
-                  t->result.root_generated?t->capacity-ubi_off:0,t->error)) {t->state=BW_FAILED;return -1;}
+    /* A raw squashfs root is converted to UBI PEB by PEB while writing, so the
+     * upload buffer only holds the package and no UBI work area is needed. */
+    if(bw_execute(t->buffer,t->received,t->base,t->layout,p,work,n,0,0,t->error)) {t->state=BW_FAILED;return -1;}
     t->state=BW_SUCCESS;return 0;
 }

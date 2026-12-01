@@ -271,7 +271,9 @@ class NativeServiceTests(unittest.TestCase):
         # string table is not part of this change.
         self.assertEqual(transport.responses[0]["body"]["board"], "zte_f7005mv3")
         self.assertEqual(transport.responses[0]["body"]["model"], "ZTE F7005MV3")
-        self.assertFalse(transport.responses[0]["body"]["env"]["known"])
+        env = transport.responses[0]["body"]["env"]
+        self.assertTrue(env["known"])          # read at 0x280000, not 0x180000
+        self.assertTrue(env["needs_repair"])   # the test NAND leaves env erased
         self.assertEqual(transport.responses[-1]["body"]["state"], "success")
         erases = [off for op, off in transport.nand.events if op == "erase"]
         self.assertEqual(len(erases), (0xe900000 + 0x1000000) // 0x20000)

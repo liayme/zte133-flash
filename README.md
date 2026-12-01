@@ -33,9 +33,9 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 
 | 用途 | 文件 | 大小 | sha256 |
 | --- | --- | --- | --- |
-| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 130,824 B | `cd1d8997…ab10a65` |
-| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 130,888 B | `20fd2c22…e2f3e91` |
-| bootweb 程序（含 UBI 现场生成，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 130,888 B | `20fd2c22…e2f3e91` |
+| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 131,328 B | `e677a9c9…d93bb14f` |
+| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 131,392 B | `de1181ed…999cea2` |
+| bootweb 程序（含流式 UBI 生成，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 131,392 B | `de1181ed…999cea2` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5008b8a1…51be9680` |
@@ -134,11 +134,11 @@ bootweb 启动后设备地址为 `192.168.9.1`，电脑设为 `192.168.9.2/24`�
 | `dtb` | 可选；5 分区表（whole flash 可有可无），仅用于校验 |
 | `root` / `rootfs.ubi` | 裸 squashfs（标准 `sysupgrade.bin`）或预构建 `UBI#` 容器 |
 
-`root` 是裸 squashfs 时，bootweb 在设备内存里按 libubigen 的格式生成 `rootfs.ubi`：`rootfs` 静态卷按 squashfs 实际大小取整到 LEB（约 59–60 LEB），`rootfs_data` 动态卷使用剩余空间（预留 42 PEB 给坏块，首启由 fstools 格式化）。生成后的参数：PEB 131072、page 2048、LEB 126976；7.5 MiB rootfs 对应约 60 LEB，`rootfs_data` 约 1760 LEB。整包末尾必须带 fwtool 元数据；生成流仍走原有跳坏块写入路径。预构建 `rootfs.ubi`（198 LEB/1614 LEB）仍按原方式写入。
+`root` 是裸 squashfs 时，bootweb 在设备内存里按 libubigen 的格式**流式**生成 `rootfs.ubi`：逐 PEB 生成并写入，不再需要把整份 UBI 放进 RAM，因此整包只受 120 MiB 上传缓冲限制。`rootfs` 静态卷按 squashfs 实际大小取整到 LEB（约 59–60 LEB），`rootfs_data` 动态卷使用剩余空间（预留 42 PEB 给坏块，首启由 fstools 格式化）。生成参数：PEB 131072、page 2048、LEB 126976；7.5 MiB rootfs 对应约 60 LEB，`rootfs_data` 约 1760 LEB。整包末尾必须带 fwtool 元数据；生成流仍走原有跳坏块写入路径。预构建 `rootfs.ubi`（198 LEB/1614 LEB）仍按原方式写入。
 
 网页/脚本流程：
 
-1. `GET /api/state` 取 64 位 `token`，同时返回 `upload_capacity`（120 MiB）与 `max_squashfs_package`（容量的一半，约 60 MB）；
+1. `GET /api/state` 取 64 位 `token`，同时返回 `upload_capacity` 与 `max_squashfs_package`（均约 120 MiB，流式生成 UBI 不再占用额外缓冲）；
 2. `POST /api/upload`，头带 `X-Bootweb-Token`，body 为整包；必须禁用 `Expect: 100-continue`；
 3. 校验通过后状态为 `ready`，返回 `id`、`sha256` 和写入计划；
 4. `POST /api/confirm`，body 为 `<id>\n<sha256>\n`；
@@ -153,7 +153,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 ### 4. 本次接入遇到的问题
 
 1. **TFTP 69 端口需要 root**：普通用户无法绑定 UDP 69，本次用 `sudo python3 flash-script/tftp_server.py out 69`。
-2. **`nand erase.part` 不可用**：该 U-Boot 未编入 mtdparts 支持，写 bootweb 需用裸偏移 `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x1ff48`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x1ff48`（应为 `0x831a0cd6`）。
+2. **`nand erase.part` 不可用**：该 U-Boot 未编入 mtdparts 支持，写 bootweb 需用裸偏移 `nand erase 0x4c0000 0x40000` + `nand write 0x93000000 0x4c0000 0x20140`，再 `nand read 0x93000000 0x4c0000 0x40000; crc32 0x93000000 0x20140`（应为 `0x29fdd188`）。
 3. **`bootm ... serve` 必须用新读入的镜像**：先执行普通 `bootm` 会改写 RAM，第二次 bootm 报 `Wrong Image Format`。
 4. **fwtool CRC 口径**：bootweb 校验的是 `crc_run(..., 0xffffffff)`（无最终取反），不是标准 zlib 值；手工追加会 CRC mismatch，应使用 OpenWrt `staging_dir/host/bin/fwtool -I <meta.json> <tar>`。
 5. **metadata 设备列表重复**：OpenWrt `append-metadata` 生成重复的 `zte,f7005mv3`；bootweb 现容忍完全相同的重复项，无需手工去重（缺失或冲突仍拒绝）。

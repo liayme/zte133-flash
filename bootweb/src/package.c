@@ -144,7 +144,7 @@ int bw_validate(const void *v,size_t n,const char *base,uint32_t layout,struct b
         if(!text(p+m[0].off,m[0].len,control))return bw_fail(error,"wrong system CONTROL board");
         /* A stock sysupgrade.bin carries a raw squashfs "root"; the released
          * recovery package carries a prebuilt UBI container. Both are accepted:
-         * bw_execute() builds rootfs.ubi in RAM for the squashfs case. */
+         * bw_execute() streams rootfs.ubi PEB by PEB while writing. */
         root_ubi=m[3].len>=4&&bw_be32(p+m[3].off)==0x55424923u;
         root_sqfs=m[3].len>=4&&bw_equal(p+m[3].off,"hsqs",4);
         if(!root_ubi&&!root_sqfs)

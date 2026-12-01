@@ -21,6 +21,18 @@ uint32_t bw_crc32_ubi(const void *, size_t);
 size_t bw_ubi_length(size_t, uint32_t);
 int bw_ubi_build(const void *, size_t, uint32_t, void *, size_t, size_t *,
                  char error[BW_ERROR_SIZE]);
+/* Streaming variant: plan once, then emit one 128 KiB PEB at a time so the
+ * device never needs a second copy of the whole UBI image in RAM. */
+#define BW_UBI_VTBL_SIZE (128u * 172u)
+struct bw_ubi_plan {
+    const uint8_t *root;
+    size_t root_len;
+    uint32_t image_seq, rootfs_pebs, data_pebs;
+    uint8_t vtbl[BW_UBI_VTBL_SIZE];
+};
+int bw_ubi_plan_init(struct bw_ubi_plan *, const void *, size_t, uint32_t,
+                     size_t *, char error[BW_ERROR_SIZE]);
+void bw_ubi_plan_peb(const struct bw_ubi_plan *, uint32_t, void *);
 int bw_hex64(const char *);
 int bw_decimal(const uint8_t *, size_t, uint64_t *);
 /* Single native instance only. Keeps Ethernet/watchdog serviced during large
