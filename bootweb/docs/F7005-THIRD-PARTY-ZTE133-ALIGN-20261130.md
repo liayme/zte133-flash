@@ -9,7 +9,7 @@
 
 ## 0. 一页结论
 
-bootweb 是运行在 **U-Boot 阶段**的裸机刷机/恢复程序，不是 Linux 里的服务。它安装固件的方式是**按固定偏移整块擦写 kernel 与 root 分区**（D840N 还包含独立 dtb 分区），所以它要求你的固件满足三项约定：
+bootweb 是运行在 **U-Boot 阶段**的裸机刷机/恢复程序，不是 Linux 里的服务。它安装固件的方式是**按固定偏移整块擦写 kernel 与 root 分区**（旧 D840N 的独立 dtb 分区已随该表删除），所以它要求你的固件满足三项约定：
 
 1. **分区表**与 bootweb 的固定表逐项一致（偏移、大小、label、只读属性、DT 顺序）。
 2. **安装包**是 tar + fwtool 元数据，kernel 为 FIT（`dtb` 成员可省略，缺省时从 FIT 内嵌的 flat_dt 提取），root 可以是裸 squashfs（设备端现场生成 `rootfs.ubi`）或**已做好的整块 UBI 容器**。
@@ -336,7 +336,7 @@ saveenv
 
 1. 刷入 bootweb（写构建，`--f7005-base` 用本机 `0x0..0x20000` 的 SHA256），回读校验。
 2. 写入第 4.3 节的 env，冷启动验证：不按键时直接进 Linux，按 Reset 3 秒进网页服务。
-3. 浏览器打开 `http://192.168.9.1`，上传 `bootweb.bin`，确认 `success`（F7005 为 `2/2`，D840N 为 `3/3`）。
+3. 浏览器打开 `http://192.168.9.1`，上传 `bootweb.bin`，确认 `success`（写入计划为 `2/2`）。
 4. 断电冷启动，确认：
    - 进 Linux，`root=/dev/ubiblock0_0`，overlay 可写，配置掉电保留；
    - 回读 bootweb 区（others 尾部 `0x4C0000..0x500000`）未变化；
@@ -361,7 +361,7 @@ saveenv
 | `unexpected mtd alias` | DTS 里有 `mtdN` 别名 | 删除 `/aliases` 中的 mtd 项 |
 | `invalid/truncated uImage size` 或 FIT 被拒 | kernel 既不是合法 uImage 也不是合法 FIT | 确认 magic：`d00dfeed` 为 FIT，需含 `/images` 内联数据和 `/configurations/kernel` 引用 |
 | `rootfs.ubi is not a PEB-aligned UBI image` | 预构建 UBI 未对齐 | 用 4.2 节 `f7005_ubinize` 生成，或直接使用裸 squashfs root |
-| `image exceeds fixed partition capacity` | kernel/root 超限（D840N 还含 dtb） | 见第 5 节 |
+| `image exceeds fixed partition capacity` | kernel/root 超限 | 见第 5 节 |
 | 网页打不开 / 服务不起 | 设备指纹不匹配或 Reset 门控未通过 | 用本机首 128 KiB 的 SHA256 重新编译 bootweb；上电 3–4 秒后再按住 Reset 约 4 秒 |
 
 ## 10. 术语与地址速查
@@ -446,10 +446,10 @@ bootweb 现在同时接受两种 root：
 | `supported_devices` 重复 | 完全相同的重复项已容忍；缺失或冲突仍拒绝 |
 | 确认页 rootfs 长度 | 生成模式下显示实际生成长度（此前显示 0） |
 | 分区名 `bootflags` → `others` | DTS 与 bootweb 内置表均已改为原厂名 `others`；不再接受旧标签，旧包需重新构建 |
-| kernel 尾部 dtb 槽位 | 写入与启动探测均已移除：F7005 写入计划变为 `rootfs.ubi → kernel` 两步（D840N 仍为三步），布局由编译期固定；dtb 仍从成员或 FIT 提取并做布局校验。已随 5 分区布局实机验证 |
+| kernel 尾部 dtb 槽位 | 写入与启动探测均已移除：写入计划为 `rootfs.ubi → kernel` 两步，布局由编译期固定；dtb 仍从成员或 FIT 提取并做布局校验。已随 5 分区布局实机验证 |
 | 5 分区布局 | bootweb 移入 others 尾部 `0x4C0000`，kernel 下移到 `0x700000`，ubi 扩为 233 MiB；DTS/bootweb 校验/写窗口/bootcmd 均已同步。`0x4C0000..0x500000` 实测全 `0xFF`，others 分区坏块数 0。**已实机验证**：rootfs_data 1760 LEB，overlay 可用 190.2 MiB |
 | whole flash 校验 | 5 个实际分区必需且逐项校验；`whole flash` 视图可有可无，bootweb 忽略，不再因缺少该节点拒收 5 节点 DTB |
-| bootweb 加载地址 | F7005 改为 `0x93000000`（D840N 仍 `0x98000000`），bootcmd/`serve` 命令同步；120 MiB 缓冲落在实测窗口 `0x93000000..0x9D6F9000` 内。已实机验证 |
+| bootweb 加载地址 | 固定为 `0x93000000`，bootcmd/`serve` 命令同步；120 MiB 缓冲落在实测窗口 `0x93000000..0x9D6F9000` 内。已实机验证 |
 | 上传缓冲 | `BW_UPLOAD_BYTES` 24 MiB → 120 MiB；UBI 改为逐 PEB 流式生成，整包上限约 120 MiB，页面按 `upload_capacity` 显示。已用 1.4.0 的 36.2 MB 包完成端到端写入验证 |
 
 分区改名后，建议同步更新 U-Boot 环境中的 `mtdparts`（仅保持环境一致，内核以 DTB 为准）；`/proc/mtd` 中 mtd2 将显示 `others`，不再有独立的 u-boot-env/bootweb 节点。旧固件的 DTB 仍是 `bootflags`，新 bootweb 会拒收，需重新构建后再刷。

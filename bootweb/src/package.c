@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "internal.h"
-/* Package directory is "sysupgrade-<board id>"; the board id differs between
- * the D840N build and the F7005 layout, so it is composed at run time. */
+/* Package directory is "sysupgrade-<board id>"; the board id comes from the
+ * layout table so a new model only changes its table entry. */
 static void dirname(char out[64],const char *board) {
     const char *s="sysupgrade-";size_t i=0;
     while(*s&&i<63)out[i++]=*s++;
@@ -102,8 +102,8 @@ static int fwtool(const uint8_t *p,size_t n,uint32_t layout,size_t *end,char *er
 static int kernel(const uint8_t *p,size_t n,char *error) {
     uint8_t head[64];
     /* FIT (.itb) is a container, not a 64-byte-headed image: dispatch on the
-     * FDT magic before the legacy checks. The D840N/F7005 production format
-     * stays legacy uImage and is validated exactly as before. */
+     * FDT magic before the legacy checks. The production format stays legacy
+     * uImage and is validated exactly as before. */
     if(n>=4&&bw_be32(p)==0xd00dfeed)return bw_fit_check(p,n,error);
     if(n<82||bw_be32(p)!=0x27051956||bw_be32(p+12)!=n-64)return bw_fail(error,"invalid/truncated uImage size");
     if(bw_be32(p+16)!=0x80200000||bw_be32(p+20)!=0x80200000||!bw_equal(p+28,(uint8_t[]){5,22,2,1},4))
@@ -134,8 +134,7 @@ static int validate(const void *v,size_t n,const char *base,uint32_t layout,stru
     if(system&&fwtool(p,n,layout,&end,error))return -1;
     if(tar(p,end,system,dir,li->root_name,m,error))return -1;
     r.kind=BW_SYSTEM;r.layout=layout;r.package_bytes=n;
-    /* Neither remaining table accepts a U-Boot payload: D840N V13 keeps the
-     * env in the boot partition and F7005 is covered by secure boot. */
+    /* F7005 is covered by secure boot, so no U-Boot payload is accepted. */
     if(!system)return bw_fail(error,"U-Boot updates are not supported");
     if(system) {
         size_t at=0;const char *pre="BOARD=",*b=li->board;
@@ -154,14 +153,8 @@ static int validate(const void *v,size_t n,const char *base,uint32_t layout,stru
         r.root_generated=root_sqfs?1u:0u;
         r.root_source_offset=m[3].off;
         r.root_source_length=m[3].len;
-        if(layout==BW_LAYOUT_F7005) {
-            if(m[1].len>0x1000000||m[3].len>li->root_capacity)
-                return bw_fail(error,"image exceeds fixed partition capacity");
-        } else {
-            if(m[1].len>BW_KERNEL_D840N_CAPACITY||m[2].len>0x100000||
-               m[3].len>li->root_capacity)
-                return bw_fail(error,"image exceeds fixed partition capacity");
-        }
+        if(m[1].len>0x1000000||m[3].len>li->root_capacity)
+            return bw_fail(error,"image exceeds fixed partition capacity");
         if(kernel(p+m[1].off,m[1].len,error))return -1;
         if(!m[2].len) {
             /* Stock sysupgrade-tar.sh carries kernel+root only. For a FIT the
@@ -171,25 +164,14 @@ static int validate(const void *v,size_t n,const char *base,uint32_t layout,stru
             if(bw_be32(p+m[1].off)!=0xd00dfeed)
                 return bw_fail(error,"missing dtb member");
             if(bw_fit_dtb(p+m[1].off,m[1].len,&dtb,&dtb_len,error))return -1;
-            if(layout!=BW_LAYOUT_F7005&&dtb_len>0x100000u)
-                return bw_fail(error,"embedded DTB exceeds partition capacity");
             m[2].off=(size_t)(dtb-p);m[2].len=dtb_len;
         }
         if(bw_fdt_layout(p+m[2].off,m[2].len,layout,error))return -1;
-        if(layout==BW_LAYOUT_F7005) {
-            /* No on-flash DTB slot: the FIT carries the DTB the kernel boots
-             * with, and the DTB parsed above is only the layout gate. */
-            span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
-            span(&r.writes[1],p,m[1],"kernel",0x700000u,0x1000000u);r.count=2;
-        } else {
-            /* D840N V13 table: kernel 16 MiB @0x300000, dtb 1 MiB @0x1300000,
-             * root (rootfs.ubi container) 236 MiB @0x1400000. D840N's dtb is
-             * a full 1 MiB partition (unlike F7005's kernel-tail slot), so
-             * the dtb span capacity is the whole partition. */
-            span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
-            span(&r.writes[1],p,m[2],"dtb",0x1300000u,0x100000u);
-            span(&r.writes[2],p,m[1],"kernel",0x300000u,BW_KERNEL_D840N_CAPACITY);r.count=3;
-        }
+        /* No on-flash DTB slot: the DTB member (or the FIT's flat_dt image) is
+         * only the layout gate. Writes are root (whole 233 MiB ubi partition)
+         * and kernel (16 MiB @0x700000). */
+        span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
+        span(&r.writes[1],p,m[1],"kernel",li->write_floor,0x1000000u);r.count=2;
         if(r.root_generated) {
             /* Show the real write size in the confirmation plan; the UBI
              * stream itself is built at execute time. */

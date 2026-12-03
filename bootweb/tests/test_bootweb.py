@@ -20,15 +20,16 @@ sys.path.insert(0, str(ROOT))
 from host.core import Core, EnvStatus, LAYOUTS, Result, Task, ValidationError
 from host.simulator import SparseNand
 from fixtures import (BOARD, F7005_BOARD, F7005_PREFIX, PREFIX, UBI_BOOTARGS, boot,
-                      fdt_f7005, fdt_d840nubi, fit, meta, meta_f7005, nand_seed,
-                      nand_seed_f7005, root, squashfs, sys_parts_f7005, sys_parts_d840nubi,
-                      system, tar, trailer, ubi, uimage)
+                      fdt_f7005, fit, meta, nand_seed, nand_seed_f7005, root,
+                      squashfs, sys_parts_f7005, system, tar, trailer, ubi, uimage)
 
 
 class ValidatorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.core = Core()
+        # Validation needs a known base: the production host library ships no
+        # fingerprint and fails closed, so use the synthetic test core.
+        cls.core = Core(testing=True)
 
     def reject(self, data, message=None, **kwargs):
         with self.assertRaisesRegex(ValidationError, message or "."):
@@ -45,26 +46,26 @@ class ValidatorTests(unittest.TestCase):
             self.assertEqual(self.core.lib.bw_crc32(data, n), zlib.crc32(data))
 
     def test_layouts_sizes_order_and_fixed_targets(self):
-        result = self.core.validate(system(), layout="d840n-ubi")
+        result = self.core.validate(system(), layout="f7005")
         self.assertEqual(result.layout, 0)
-        self.assertEqual([s.name for s in result.writes], [b"rootfs.ubi", b"dtb", b"kernel"])
-        self.assertEqual([s.offset for s in result.writes], [0x1400000, 0x1300000, 0x300000])
-        self.assertEqual([s.capacity for s in result.writes], [0xec00000, 0x100000, 0x1000000])
+        self.assertEqual([s.name for s in result.writes[:result.count]], [b"rootfs.ubi", b"kernel"])
+        self.assertEqual([s.offset for s in result.writes[:result.count]], [0x1700000, 0x700000])
+        self.assertEqual([s.capacity for s in result.writes[:result.count]], [0xe900000, 0x1000000])
         self.assertFalse(result.report()["flashable_release"])
-        self.assertEqual(self.core.validate(system(format=tarfile.GNU_FORMAT)).count, 3)
-        # The default layout of the binding is the rebuilt D840N V13 table.
+        self.assertEqual(self.core.validate(system(format=tarfile.GNU_FORMAT)).count, 2)
+        # The default layout of the binding is the F7005 table.
         self.assertEqual(self.core.validate(system()).layout, 0)
 
     def test_accepts_upstream_root_member_alias(self):
         # sysupgrade-tar.sh names the root member "root"; bootweb must accept it
         # without a repack and still report the canonical span name.
-        parts = sys_parts_d840nubi()
+        parts = sys_parts_f7005()
         parts["root"] = parts.pop("rootfs.ubi")
-        result = self.core.validate(system(parts), layout="d840n-ubi")
-        self.assertEqual([s.name for s in result.writes], [b"rootfs.ubi", b"dtb", b"kernel"])
+        result = self.core.validate(system(parts), layout="f7005")
+        self.assertEqual([s.name for s in result.writes[:result.count]], [b"rootfs.ubi", b"kernel"])
 
     def test_wrong_board_base_and_metadata(self):
-        p = sys_parts_d840nubi()
+        p = sys_parts_f7005()
         p["CONTROL"] = b"BOARD=other\n"
         self.reject(system(p), "CONTROL board")
         self.reject(system(), "unknown/unadapted", base="0" * 64)
@@ -82,39 +83,31 @@ class ValidatorTests(unittest.TestCase):
     def raw(self, data, layout):
         result, error = Result(), C.create_string_buffer(192)
         rc = self.core.lib.bw_validate(data, len(data),
-                                       self.core.bases["d840n-ubi"].encode(), layout,
+                                       self.core.bases["f7005"].encode(), layout,
                                        C.byref(result), error)
         return rc, error.value.decode()
 
     def test_fdt_geometry_alias_and_protection(self):
-        self.core.validate(system(), layout="d840n-ubi")
+        self.core.validate(system(), layout="f7005")
         cases = [dict(board="other"),
-                 dict(changes={"boot": (0x0, 0x100000)}),
-                 dict(changes={"bootweb": (0x200000, 0x200000)}),
-                 dict(changes={"kernel": (0x300000, 0x800000)}),
-                 dict(changes={"dtb": (0x1300000, 0x200000)}),
+                 dict(changes={"u-boot": (0x0, 0x200000)}),
+                 dict(changes={"others": (0x300000, 0x300000)}),
+                 dict(changes={"parameter tags": (0x500000, 0x100000)}),
+                 dict(changes={"kernel": (0x700000, 0x800000)}),
                  dict(changes={"ubi": (0x1600000, 0xea00000)}),
-                 dict(changes={"u-boot-env": (0x180000, 0x10000)}),
-                 dict(alias_changes={"mtd2": b"/flash/partitions/partition@300000\0"}),
-                 dict(alias_changes={"mtd2": None}),
-                 dict(alias_changes={"mtd6": b"/flash/partitions/partition@1400000\0"}),
-                 dict(extra=("factory", (0x10000000, 0x100000))), dict(readonly=False)]
+                 dict(mtd_alias=True), dict(readonly=False)]
         for case in cases:
             with self.subTest(case=case):
-                p = sys_parts_d840nubi()
-                p["dtb"] = fdt_d840nubi(**case)
+                p = sys_parts_f7005()
+                p["dtb"] = fdt_f7005(**case)
                 self.reject(system(p), "FDT")
-        # A DTB from the other supported table is rejected by the D840N parser.
-        p = sys_parts_d840nubi()
-        p["dtb"] = fdt_f7005()
-        self.reject(system(p), "wrong FDT board")
-        # Only ids 0 (D840N) and 1 (F7005) exist; every deleted/unknown id fails.
-        for layout in (2, 3, 4, 5, 0xffffffff):
+        # Only id 0 (F7005) exists; every unknown id fails closed.
+        for layout in (1, 2, 3, 4, 5, 0xffffffff):
             rc, message = self.raw(system(), layout)
             self.assertNotEqual(rc, 0, layout)
             self.assertIn("unsupported partition layout id", message)
         for off, word in ((0, 0), (4, 39), (8, 0xfffffffc), (12, 0), (16, 56), (36, 0xffffffff)):
-            p = sys_parts_d840nubi()
+            p = sys_parts_f7005()
             data = bytearray(p["dtb"])
             struct.pack_into(">I", data, off, word)
             p["dtb"] = bytes(data)
@@ -122,51 +115,48 @@ class ValidatorTests(unittest.TestCase):
 
     def test_bad_crc_and_truncated_kernel(self):
         for off, text in ((4, "header CRC"), (70, "data CRC")):
-            p = sys_parts_d840nubi()
+            p = sys_parts_f7005()
             data = bytearray(p["kernel"])
             data[off] ^= 1
             p["kernel"] = bytes(data)
             self.reject(system(p), text)
         for arg in (dict(load=0x88000000), dict(entry=0x88000000), dict(arch=2), dict(comp=0), dict(size=1)):
-            p = sys_parts_d840nubi()
+            p = sys_parts_f7005()
             p["kernel"] = uimage(**arg)
             self.reject(system(p), "uImage")
-        # The root member is now a whole UBI container, never a JFFS2 node.
-        p = sys_parts_d840nubi()
+        # The root member is a whole UBI container, never a JFFS2 node.
+        p = sys_parts_f7005()
         p["rootfs.ubi"] = root(0x20007)
         self.reject(system(p), "root is neither")
 
-    def test_fdt_bootargs_and_disabled_ancestors_cannot_override_layout(self):
+    def test_fdt_bootargs_cannot_override_layout(self):
+        # CONFIG_CMDLINE_FROM_BOOTLOADER makes the U-Boot env authoritative on
+        # this board: /chosen must not carry bootargs at all.
         old = "console=ttyAMA0,115200n8 root=/dev/mtdblock5 rootfstype=jffs2 ro rootwait"
-        for case in (dict(bootargs=None), dict(bootargs=old),
-                     dict(bootargs=UBI_BOOTARGS.replace("rootfstype=squashfs", "rootfstype=ubifs")),
-                     dict(bootargs=UBI_BOOTARGS.replace("ubi.mtd=ubi ", "")),
-                     dict(bootargs=UBI_BOOTARGS + " mtdparts=spi-nand0"),
-                     dict(bootargs=UBI_BOOTARGS + " root=/dev/ubiblock0_0")):
-            p = sys_parts_d840nubi()
-            p["dtb"] = fdt_d840nubi(**case)
-            with self.subTest(case=case):
-                self.reject(system(p), "UBI root semantics")
+        for args in (old, UBI_BOOTARGS):
+            p = sys_parts_f7005()
+            p["dtb"] = fdt_f7005(bootargs=args)
+            with self.subTest(args=args):
+                self.reject(system(p), "bootargs")
 
     def test_each_capacity_and_oversized_tar_size(self):
-        for part, size in (("kernel", 0x1000001), ("dtb", 0x100001)):
-            p = sys_parts_d840nubi()
-            p[part] = bytes(size)
-            self.reject(system(p), "capacity")
-        # Advertise an oversized rootfs.ubi member without allocating 236 MiB.
+        p = sys_parts_f7005()
+        p["kernel"] = bytes(0x1000001)
+        self.reject(system(p), "capacity")
+        # Advertise an oversized rootfs.ubi member without allocating 233 MiB.
         data = bytearray(tar([(PREFIX + "/rootfs.ubi", b"R")]))
-        data[124:136] = f"{0xec00001:011o}\0".encode()
+        data[124:136] = f"{0xe900001:011o}\0".encode()
         data[148:156] = b"        "
         data[148:156] = f"{sum(data[:512]):06o}\0 ".encode()
         self.reject(trailer(bytes(data), bytes(8) + json.dumps(meta()).encode()), "truncated")
 
     def test_missing_duplicate_special_and_paths(self):
         for name in ("CONTROL", "kernel", "dtb"):
-            p = sys_parts_d840nubi()
+            p = sys_parts_f7005()
             del p[name]
             self.reject(system(p), "missing")
         # rootfs.ubi is mandatory: a missing/empty root member is not a PEB.
-        p = sys_parts_d840nubi()
+        p = sys_parts_f7005()
         del p["rootfs.ubi"]
         self.reject(system(p), "missing archive member")
         for name in ("CONTROL", "kernel", "dtb", "rootfs.ubi"):
@@ -187,19 +177,18 @@ class ValidatorTests(unittest.TestCase):
         for count in (1, 15, 16, 512, 1024, 4096):
             self.reject(valid[:-count])
         # Nonzero data after the first tar end, with a repaired outer CRC.
-        data = bytearray(tar([(PREFIX + "/" + k, v) for k, v in sys_parts_d840nubi().items()]))
+        data = bytearray(tar([(PREFIX + "/" + k, v) for k, v in sys_parts_f7005().items()]))
         data[-512] = 1
         self.reject(trailer(bytes(data), bytes(8) + json.dumps(meta()).encode()), "tar end")
-        self.reject(tar([(PREFIX + "/" + k, v) for k, v in sys_parts_d840nubi().items()]), "fwtool")
+        self.reject(tar([(PREFIX + "/" + k, v) for k, v in sys_parts_f7005().items()]), "fwtool")
 
     def test_uboot_packages_are_rejected(self):
-        # Neither remaining table accepts a U-Boot payload; the old CONTROL /
-        # sha256sums contract is gone, so every U-Boot package must fail closed.
-        base = self.core.base_for("d840n-ubi")
+        # The F7005 is covered by secure boot, so every U-Boot package fails.
+        base = self.core.base_for("f7005")
         for payload in (None, b"C" * 1, b"C" * 0x160000, b"C" * 0x200000):
             with self.subTest(payload=len(payload or b"")):
                 with self.assertRaisesRegex(ValidationError, "U-Boot updates are not supported"):
-                    self.core.validate(boot(base, payload=payload), base=base, layout="d840n-ubi")
+                    self.core.validate(boot(base, payload=payload), base=base, layout="f7005")
 
     def test_random_inputs_and_mutations_are_bounded(self):
         rng = random.Random(840)
@@ -218,7 +207,7 @@ class EngineHarness:
     def setUpClass(cls):
         cls.core = Core(testing=True)
 
-    def execute(self, data, nand, layout="d840n-ubi"):
+    def execute(self, data, nand, layout="f7005"):
         error, scratch = C.create_string_buffer(192), C.create_string_buffer(0x20000)
         ubi = C.create_string_buffer(0x1000000)
         rc = self.core.lib.bw_execute(data, len(data), self.core.base_for(layout).encode(), LAYOUTS[layout],
@@ -235,38 +224,7 @@ class EnvTests(EngineHarness, unittest.TestCase):
         self.assertEqual(rc, 0, error.value.decode())
         return status
 
-    def test_erased_env_is_repaired_and_mac_is_minted(self):
-        seed = bytearray(nand_seed())
-        seed[0x180000:0x1a0000] = b"\xff" * 0x20000
-        nand = SparseNand(bytes(seed), capabilities=0x1ff)
-        self.assertTrue(self.check(nand).needs_repair)
-        error = C.create_string_buffer(192)
-        token = b"0123456789abcdef" * 4
-        rc = self.core.lib.bw_env_repair(C.byref(nand.port), token,
-                                         C.create_string_buffer(0x20000), 0x20000, error)
-        self.assertEqual(rc, 0, error.value.decode())
-        status = self.check(nand)
-        self.assertFalse(status.needs_repair)
-        self.assertTrue(status.crc_ok and status.version_ok)
-        self.assertEqual(status.ethaddr.decode(), "f4:a2:01:23:45:67")
-        env = nand.read(0x180000, 0x20000)
-        self.assertIn(b"envver=1\0", env)
-        self.assertIn(b"mtd read bootweb 0x98000000 0 0x100000", env)
-        self.assertIn(b"1024k@0x200000(bootweb)", env)
-        self.assertIn(b"241664k@0x1400000(ubi)", env)
-        self.assertIn(b"setenv bootargs root=/dev/ubiblock0_0", env)
-        self.assertNotIn(b"rescue", env)
-
-    def test_repair_needs_its_own_capability(self):
-        nand = SparseNand(nand_seed(), capabilities=0x07)
-        error = C.create_string_buffer(192)
-        rc = self.core.lib.bw_env_repair(C.byref(nand.port), b"0" * 64,
-                                         C.create_string_buffer(0x20000), 0x20000, error)
-        self.assertNotEqual(rc, 0)
-        self.assertIn("gate is locked", error.value.decode())
-        self.assertEqual(nand.events, [])
-
-    def test_f7005_env_at_0x280000_without_envver_is_clean(self):
+    def test_env_at_0x280000_without_envver_is_clean(self):
         # The vendor F7005 env is a plain CRC block at 0x280000 with no envver.
         nand = SparseNand(nand_seed(), capabilities=0x1ff)
         body = (b"baudrate=115200\0"
@@ -285,34 +243,37 @@ class EnvTests(EngineHarness, unittest.TestCase):
         self.assertTrue(status.version_ok)
         self.assertFalse(status.needs_repair)
         self.assertEqual(status.ethaddr.decode(), "54:2b:76:8b:0b:ea")
+        # bw_env_check() is the fixed-offset wrapper and must see the same block.
+        wrapper = self.check(nand)
+        self.assertTrue(wrapper.crc_ok)
+        self.assertFalse(wrapper.needs_repair)
 
 
 class EngineTests(EngineHarness, unittest.TestCase):
     def test_test_and_production_profiles_cannot_mix(self):
         # A package validated against the synthetic test base must not pass the
-        # production library, even on the default D840N layout.
+        # production library, even on the default F7005 layout.
         with self.assertRaises(ValidationError):
-            Core().validate(system(), base=self.core.bases["d840n-ubi"])
-        self.assertNotEqual(self.core.bases["d840n-ubi"],
-                            Core().bases["d840n-ubi"])
+            Core().validate(system(), base=self.core.bases["f7005"])
+        self.assertNotEqual(self.core.bases["f7005"], Core().bases["f7005"])
 
     def test_system_write_order_readback_and_protected_bytes(self):
-        seed, p = nand_seed(), sys_parts_d840nubi()
+        seed, p = nand_seed(), sys_parts_f7005()
         nand = SparseNand(seed)
         rc, error = self.execute(system(p), nand)
         self.assertEqual(rc, 0, error)
         writes = [off for op, off in nand.events if op == "write"]
         groups = []
         for off in writes:
-            part = "root" if off >= 0x1400000 else "dtb" if off >= 0x1300000 else "kernel"
+            part = "root" if off >= 0x1700000 else "kernel"
             if not groups or part != groups[-1]:
                 groups.append(part)
-        self.assertEqual(groups, ["root", "dtb", "kernel"])
-        for label, off in (("rootfs.ubi", 0x1400000), ("dtb", 0x1300000), ("kernel", 0x300000)):
+        self.assertEqual(groups, ["root", "kernel"])
+        for label, off in (("rootfs.ubi", 0x1700000), ("kernel", 0x700000)):
             self.assertEqual(nand.read(off, len(p[label])), p[label])
-        # boot (layer2+env) and the standalone bootweb partition stay untouched.
+        # u-boot/env, others/bootweb and parameter tags stay untouched.
         self.assertEqual(nand.read(0, 0x200000), seed)
-        self.assertEqual(nand.read(0x200000, 0x100000), b"\xff" * 0x100000)
+        self.assertEqual(nand.read(0x200000, 0x500000), b"\xff" * 0x500000)
 
     def test_root_writes_need_phase_capability(self):
         # RAM/ECC/backup and the native-layout gate open, root stays closed.
@@ -321,8 +282,8 @@ class EngineTests(EngineHarness, unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("root partition writes are disabled", error)
         self.assertEqual(nand.events, [])
-        # The kernel/dtb-only form no longer exists: rootfs.ubi is mandatory.
-        p = sys_parts_d840nubi()
+        # The kernel-only form does not exist: rootfs.ubi is mandatory.
+        p = sys_parts_f7005()
         del p["rootfs.ubi"]
         nand = SparseNand(nand_seed(), capabilities=0x27)
         rc, error = self.execute(system(p), nand)
@@ -333,7 +294,7 @@ class EngineTests(EngineHarness, unittest.TestCase):
     def test_uboot_packages_are_rejected_without_touching_nand(self):
         seed = nand_seed()
         nand = SparseNand(seed)
-        rc, error = self.execute(boot(self.core.base_for("d840n-ubi")), nand)
+        rc, error = self.execute(boot(self.core.base_for("f7005")), nand)
         self.assertNotEqual(rc, 0)
         self.assertIn("U-Boot updates are not supported", error)
         self.assertEqual(nand.events, [])
@@ -344,14 +305,12 @@ class EngineTests(EngineHarness, unittest.TestCase):
             rc, _ = self.execute(system(), nand)
             self.assertNotEqual(rc, 0, caps)
             self.assertEqual(nand.events, [])
-        for defect in ("unknown-base", "kernel-all-bad", "dtb-all-bad", "ecc-read"):
+        for defect in ("unknown-base", "kernel-all-bad", "ecc-read"):
             nand = SparseNand(nand_seed())
             if defect == "unknown-base":
-                nand.blocks[0x20000][0] ^= 1
+                nand.blocks[0][0] ^= 1
             if defect == "kernel-all-bad":
-                nand.bad.update(range(0x300000, 0x1300000, 0x20000))
-            if defect == "dtb-all-bad":
-                nand.bad.update(range(0x1300000, 0x1400000, 0x20000))
+                nand.bad.update(range(0x700000, 0x1700000, 0x20000))
             if defect == "ecc-read":
                 nand.fail_read.add(0x0)
             rc, _ = self.execute(system(), nand)
@@ -360,42 +319,42 @@ class EngineTests(EngineHarness, unittest.TestCase):
 
     def test_badblock_skip_stays_inside_partition(self):
         nand = SparseNand(nand_seed())
-        nand.bad.add(0x1400000)
-        p = sys_parts_d840nubi()
+        nand.bad.add(0x1700000)
+        p = sys_parts_f7005()
         rc, error = self.execute(system(p), nand)
         self.assertEqual(rc, 0, error)
-        self.assertNotIn(("erase", 0x1400000), nand.events)
-        self.assertEqual(nand.read(0x1420000, len(p["rootfs.ubi"])), p["rootfs.ubi"])
+        self.assertNotIn(("erase", 0x1700000), nand.events)
+        self.assertEqual(nand.read(0x1720000, len(p["rootfs.ubi"])), p["rootfs.ubi"])
 
     def test_io_and_readback_failures_never_success(self):
         for defect in ("erase", "write", "readback", "protected"):
             nand = SparseNand(nand_seed())
             if defect == "erase":
-                nand.fail_erase.add(0x1420000)
+                nand.fail_erase.add(0x1720000)
             elif defect == "write":
-                nand.fail_write.add(0x1400000)
+                nand.fail_write.add(0x1700000)
             elif defect == "readback":
-                nand.corrupt_readback = 0x1400000
+                nand.corrupt_readback = 0x1700000
             else:
                 nand.mutate_protected = True
             rc, error = self.execute(system(), nand)
             self.assertNotEqual(rc, 0, (defect, error))
             if defect != "protected":
-                self.assertFalse(any(op == "write" and off < 0x1400000 for op, off in nand.events))
+                self.assertFalse(any(op == "write" and off < 0x1700000 for op, off in nand.events))
 
-    def test_kernel_dtb_fault_injection_never_reports_success(self):
+    def test_kernel_fault_injection_never_reports_success(self):
         # Incompressible payload so the kernel spans several 2 KiB pages and the
         # injected power loss lands mid-image rather than before the first page.
-        parts = sys_parts_d840nubi()
+        parts = sys_parts_f7005()
         parts["kernel"] = uimage(gzip.compress(b"".join(
             hashlib.sha256(bytes([i & 0xff])).digest() for i in range(400)), mtime=0))
         data, seed = system(parts), nand_seed()
         cases = {
-            "erase-fail": lambda n: n.fail_erase.add(0x400000),
-            "power-loss-page": lambda n: n.fail_write.add(0x300000 + 3 * 0x800),
-            "readback-mismatch": lambda n: setattr(n, "corrupt_readback", 0x300000),
+            "erase-fail": lambda n: n.fail_erase.add(0x720000),
+            "power-loss-page": lambda n: n.fail_write.add(0x700000 + 3 * 0x800),
+            "readback-mismatch": lambda n: setattr(n, "corrupt_readback", 0x700000),
             "protected-mutation": lambda n: setattr(n, "mutate_protected", True),
-            "dtb-all-bad": lambda n: n.bad.update(range(0x1300000, 0x1400000, 0x20000)),
+            "kernel-all-bad": lambda n: n.bad.update(range(0x700000, 0x1700000, 0x20000)),
         }
         for name, setup in cases.items():
             with self.subTest(case=name):
@@ -404,27 +363,26 @@ class EngineTests(EngineHarness, unittest.TestCase):
                 rc, error = self.execute(data, nand)
                 self.assertNotEqual(rc, 0, (name, error))
                 self.assertTrue(error, name)
-                # boot (layer2+env) and bootweb stay byte-identical after every
-                # failed run; no success is reported.
+                # u-boot/env, others/bootweb and parameter tags stay identical.
                 if name != "protected-mutation":
                     self.assertEqual(nand.read(0, 0x200000), seed)
-                self.assertEqual(nand.read(0x200000, 0x100000), b"\xff" * 0x100000)
-                self.assertFalse(any(off < 0x300000 for _, off in nand.events))
+                self.assertEqual(nand.read(0x200000, 0x500000), b"\xff" * 0x500000)
+                self.assertFalse(any(off < 0x700000 for _, off in nand.events))
                 if name == "power-loss-page":
-                    self.assertIn(("write", 0x300000 + 2 * 0x800), nand.events)
-                    self.assertNotIn(("write", 0x300000 + 3 * 0x800), nand.events)
+                    self.assertIn(("write", 0x700000 + 2 * 0x800), nand.events)
+                    self.assertNotIn(("write", 0x700000 + 3 * 0x800), nand.events)
 
     def test_failed_update_still_audits_protected_regions(self):
         nand = SparseNand(nand_seed())
         nand.mutate_protected = True
-        nand.fail_write.add(0x300000)
+        nand.fail_write.add(0x700000)
         rc, error = self.execute(system(), nand)
         self.assertNotEqual(rc, 0)
         self.assertIn("protected region hash changed", error)
 
 
 class F7005Tests(EngineHarness, unittest.TestCase):
-    """Layout 1: F7005MV3 5-partition table, UBI root, no env repair below 0x700000."""
+    """F7005MV3: 5-partition table, UBI root, write floor at 0x700000."""
     def package(self, replace=None, **kwargs):
         parts = sys_parts_f7005()
         parts.update(replace or {})
@@ -439,7 +397,7 @@ class F7005Tests(EngineHarness, unittest.TestCase):
 
     def test_spans_follow_the_new_table(self):
         result = self.core.validate(self.package(), layout="f7005")
-        self.assertEqual(result.layout, 1)
+        self.assertEqual(result.layout, 0)
         self.assertEqual([result.writes[i].name.decode() for i in range(result.count)],
                          ["rootfs.ubi", "kernel"])
         self.assertEqual([result.writes[i].offset for i in range(result.count)],
@@ -450,7 +408,6 @@ class F7005Tests(EngineHarness, unittest.TestCase):
     def test_metadata_must_match_the_runtime_layout(self):
         # fixtures.system() infers F7005 metadata from the CONTROL board, so the
         # plain package above already proves the positive case. Negative cases:
-        self.reject(self.package(metadata=meta()), "wrong metadata board/target")
         self.reject(self.package(metadata=meta(board="zte_other", devices=("zte,f7005mv3",))),
                     "wrong metadata board/target")
         self.reject(self.package(metadata=meta(board=F7005_BOARD,
@@ -461,10 +418,6 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.core.validate(self.package(metadata=meta(board=F7005_BOARD,
                                                       devices=("zte,f7005mv3", "zte,f7005mv3"))),
                            layout="f7005")
-        # And the D840N layout must not accept an F7005-metadata package either.
-        with self.assertRaises(ValidationError) as raised:
-            self.core.validate(system(metadata=meta_f7005()), layout="d840n-ubi")
-        self.assertIn("wrong metadata board/target", str(raised.exception))
 
     def test_accepts_upstream_root_member_alias(self):
         parts = sys_parts_f7005()
@@ -497,7 +450,6 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.reject(self.package({"kernel": bytes(truncated)}), "FIT")
 
     def test_rejects_wrong_board_or_wrong_table(self):
-        self.reject(self.package({"dtb": fdt_d840nubi()}), "wrong FDT board")
         self.reject(self.package({"dtb": fdt_f7005(board="skyworth,sk-d840n")}), "wrong FDT board")
         self.reject(self.package({"dtb": fdt_f7005(changes={"ubi": (0x1600000, 0xe900000)})}),
                     "FDT layout mismatch")
@@ -574,9 +526,8 @@ class F7005Tests(EngineHarness, unittest.TestCase):
     def test_rejects_oversized_kernel(self):
         self.reject(self.package({"kernel": uimage() + b"\0" * 0x1000000}), "capacity")
 
-    def test_rejects_uboot_updates_on_layout_one(self):
+    def test_rejects_uboot_updates(self):
         self.reject(boot(self.core.base_for("f7005")), "U-Boot updates are not supported")
-        self.reject(system(), "unexpected archive member")
 
     def test_execute_never_touches_protected_area(self):
         seed, parts = nand_seed_f7005(), sys_parts_f7005()
@@ -597,111 +548,13 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.assertEqual(nand.events, [])
 
 
-class Factory217UbiTests(EngineHarness, unittest.TestCase):
-    """Layout 0 (the only D840N table): rebuilt 6-partition table, rootfs.ubi
-    container root, the whole boot partition (layer2+env) and bootweb read-only
-    below the kernel."""
-
-    def package(self, replace=None):
-        parts = sys_parts_d840nubi()
-        parts.update(replace or {})
-        return system(parts)
-
-    def reject(self, data, message, **kwargs):
-        with self.assertRaises(ValidationError) as raised:
-            self.core.validate(data, layout="d840n-ubi", **kwargs)
-        if message:
-            self.assertIn(message, str(raised.exception))
-        return raised.exception
-
-    def test_spans_follow_the_new_table(self):
-        result = self.core.validate(self.package(), layout="d840n-ubi")
-        self.assertEqual(result.layout, 0)
-        self.assertEqual([result.writes[i].name.decode() for i in range(result.count)],
-                         ["rootfs.ubi", "dtb", "kernel"])
-        self.assertEqual([result.writes[i].offset for i in range(result.count)],
-                         [0x1400000, 0x1300000, 0x300000])
-        self.assertEqual([result.writes[i].capacity for i in range(result.count)],
-                         [0xec00000, 0x100000, 0x1000000])
-
-    def test_rejects_wrong_board_or_wrong_table(self):
-        self.reject(self.package({"dtb": fdt_f7005()}), "wrong FDT board")
-        self.reject(self.package({"dtb": fdt_d840nubi(board="zte,f7005mv3")}), "wrong FDT board")
-        self.reject(self.package({"dtb": fdt_d840nubi(changes={"dtb": (0x1300000, 0x200000)})}),
-                    "FDT layout mismatch")
-        self.reject(self.package({"dtb": fdt_d840nubi(
-            bootargs="console=ttyAMA0,115200n8 root=/dev/mtdblock5 rootfstype=jffs2 ro rootwait")}),
-            "UBI root semantics")
-        self.reject(self.package({"dtb": fdt_d840nubi(
-            bootargs=UBI_BOOTARGS.replace("ubi.mtd=ubi ", ""))}), "UBI root semantics")
-        self.reject(self.package({"dtb": fdt_d840nubi(bootargs=UBI_BOOTARGS + " mtdparts=spi-nand0")}),
-                    "UBI root semantics")
-        self.reject(self.package({"dtb": fdt_d840nubi(
-            extra=("factory", (0x10000000, 0x100000)))}), "exactly 6 partitions")
-        self.reject(self.package({"dtb": fdt_d840nubi(
-            alias_changes={"mtd4": b"/flash/partitions/partition@200000\0"})}), "mtd aliases changed")
-        self.reject(self.package({"dtb": fdt_d840nubi(alias_changes={"mtd4": None})}),
-                    "mtd aliases changed")
-        self.reject(self.package({"dtb": fdt_d840nubi(readonly=False)}), "read-only")
-
-    def test_rejects_non_ubi_or_unaligned_root(self):
-        self.reject(self.package({"rootfs.ubi": ubi(0x18000)}), "PEB-aligned")
-        bad = bytearray(ubi())
-        bad[0:4] = b"XXXX"
-        self.reject(self.package({"rootfs.ubi": bytes(bad)}), "root is neither")
-        parts = sys_parts_d840nubi()
-        del parts["rootfs.ubi"]
-        self.reject(system(parts), "missing archive member")
-
-    def test_rejects_oversized_kernel_or_dtb(self):
-        # Layout 0's dtb is a full 1 MiB partition (unlike layout 1's 64 KiB slot).
-        self.reject(self.package({"dtb": fdt_d840nubi() + b"\0" * 0x110000}), "capacity")
-        payload = b"".join(hashlib.sha256(i.to_bytes(4, "big")).digest()
-                           for i in range(0x1000000 // 32))
-        self.reject(self.package({"kernel": uimage(gzip.compress(payload, mtime=0))}), "capacity")
-
-    def test_rejects_uboot_updates_on_layout_zero(self):
-        self.reject(boot(self.core.base_for("d840n-ubi")), "U-Boot updates are not supported")
-        # The F7005 package carries the zte_f7005mv3 sysupgrade prefix, so a
-        # D840N validation treats it as a U-Boot package and rejects its members.
-        self.reject(system(sys_parts_f7005(), prefix=F7005_PREFIX), "unexpected archive member")
-
-    def test_execute_never_touches_protected_area(self):
-        seed, parts = nand_seed(), sys_parts_d840nubi()
-        nand = SparseNand(seed)
-        rc, error = self.execute(self.package(parts), nand, "d840n-ubi")
-        self.assertEqual(rc, 0, error)
-        self.assertEqual(nand.read(0x300000, len(parts["kernel"])), parts["kernel"])
-        self.assertEqual(nand.read(0x1300000, len(parts["dtb"])), parts["dtb"])
-        self.assertEqual(nand.read(0x1400000, len(parts["rootfs.ubi"])), parts["rootfs.ubi"])
-        # boot (layer2+env) and the standalone bootweb partition stay byte-exact.
-        self.assertEqual(nand.read(0, 0x200000), seed)
-        self.assertEqual(nand.read(0x200000, 0x100000), b"\xff" * 0x100000)
-        self.assertFalse(any(off < 0x300000 for _, off in nand.events))
-
-    def test_failed_run_still_audits_protected_area(self):
-        nand = SparseNand(nand_seed())
-        nand.mutate_protected = True
-        nand.fail_erase.add(0x300000)
-        rc, error = self.execute(self.package(), nand, "d840n-ubi")
-        self.assertNotEqual(rc, 0)
-        self.assertIn("protected region hash changed", error)
-
-    def test_read_only_attach_refuses_kernel_and_root_spans(self):
-        nand = SparseNand(nand_seed(), capabilities=0x07)
-        rc, error = self.execute(self.package(), nand, "d840n-ubi")
-        self.assertNotEqual(rc, 0)
-        self.assertIn("native layout gate is locked", error)
-        self.assertEqual(nand.events, [])
-
-
 class TaskTests(EngineHarness, unittest.TestCase):
     def prepare(self, data):
         self.task, self.buffer = Task(), C.create_string_buffer(len(data))
         self.token = b"a" * 64
         api = self.core.lib
         self.assertEqual(api.bw_task_init(C.byref(self.task), self.buffer, len(self.buffer),
-                                          self.core.bases["d840n-ubi"].encode(), 0, self.token), 0)
+                                          self.core.bases["f7005"].encode(), 0, self.token), 0)
         self.assertEqual(api.bw_task_begin(C.byref(self.task), len(data), 1), 0)
         return api
 
@@ -781,8 +634,8 @@ class HttpTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("bootweb_demo", ROOT / "tools/serve_demo.py")
         demo = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(demo)
-        core = Core()
-        with demo.Demo(port=0, layout="d840n-ubi", core=core) as server:
+        core = Core(testing=True)
+        with demo.Demo(port=0, layout="f7005", core=core) as server:
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             thread.start()
             port = server.server_address[1]
@@ -824,7 +677,7 @@ class HttpTests(unittest.TestCase):
         demo = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(demo)
         with demo.Demo(port=0, boot=nand_seed(), core=Core(testing=True),
-                       layout="d840n-ubi") as server:
+                       layout="f7005") as server:
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             thread.start()
             port = server.server_address[1]
@@ -946,9 +799,9 @@ class SourceTests(unittest.TestCase):
 
     def test_vendor_ram_read_hook_is_measured_and_restored(self):
         source = (ROOT / "adapter/vendor_ram.c").read_text()
-        # Addresses come from the measured ABI, not a guessed profile.
-        for needle in ("0x880B1938", "0x880AD520", "0x880AC580",
-                       "0x8801CE94", "0x880192C0", "0x88000000ull"):
+        # The F7005 vendor image exposes no symbols; discovery uses the measured
+        # link base and the recv-relative RX hook slot.
+        for needle in ("0x82000000ull", "0x9F30Cu"):
             self.assertIn(needle, source)
         # The RX hook is installed for exactly one recv() and restored even
         # when recv fails; a foreign hook is never clobbered.
@@ -956,57 +809,37 @@ class SourceTests(unittest.TestCase):
         self.assertIn("if (saved) return -1;", source)
         self.assertIn("*hook = saved;", source)
         self.assertIn("bw_copy_bytes(copy, address,", source)
-        # Install order: probe() publishes the read path only after the stage2
-        # hash matched, and the network stack is attached afterwards by
-        # bw_vendor_net(), so a normal boot can inspect env without lwIP.
-        self.assertLess(source.index("bw_sha256(bw_upload, BW_PROBE_SIZE, base)"),
-                        source.index("p->nand.read = bw_nand_read;"))
+        # Install order: probe() publishes the read path only after discovery,
+        # and the network stack is attached afterwards by bw_vendor_net().
+        self.assertLess(source.index("bw_discover_mtd()"),
+                        source.index("p->nand.read = bw_f7005_read;"))
         self.assertLess(source.index("int bw_vendor_probe("),
                         source.index("int bw_vendor_net("))
-        self.assertLess(source.index("p->nand.read = bw_nand_read;"),
+        self.assertLess(source.index("p->nand.read = bw_f7005_read;"),
                         source.index("bw_lwip_bind(p, &bw_eth_ops)"))
         self.assertIn("p->nand.erase = bw_no_erase;", source)
         self.assertIn("p->nand.write_page = bw_no_write_page;", source)
         self.assertIn("p->nand.verify_boot = bw_no_verify_boot;", source)
         # Measured write callbacks exist only in the explicit write build and
-        # are installed after the full read path has been verified at runtime.
-        self.assertIn("p->nand.erase = bw_nand_erase;", source)
-        self.assertIn("p->nand.write_page = bw_nand_write_page;", source)
-        self.assertLess(source.index("bw_sha256(bw_upload, BW_PROBE_SIZE, base)"),
-                        source.index("p->nand.erase = bw_nand_erase;"))
+        # are installed after the read path has been discovered.
+        self.assertIn("p->nand.erase = bw_f7005_erase_checked;", source)
+        self.assertIn("p->nand.write_page = bw_f7005_write_checked;", source)
         self.assertIn("p->nand.capabilities = BW_REQUIRED | BW_CAP_ROOT_WRITE | BW_CAP_NATIVE_LAYOUT;", source)
-        self.assertIn("p->nand.capabilities |= BW_CAP_ENV_REPAIR;", source)
         code = "\n".join(line for line in source.splitlines()
                          if not line.lstrip().startswith(("*", "/*", "//")))
         self.assertNotIn("run_command", code)  # the only mention is the warning comment
-        # The F7005 buffer also holds the generated UBI; D840N keeps 24 MiB.
         self.assertIn("BW_UPLOAD_BYTES (120u * 1024u * 1024u)", source)
-        self.assertIn("BW_UPLOAD_BYTES (24u * 1024u * 1024u)", source)
         self.assertIn("D4 per-boot random token", source)
         self.assertIn("p->upload_capacity = sizeof(bw_upload);", source)
-        # The attach reads the layout's whole fingerprint window and compares
-        # it with that layout's expected base (D840N stage2 / F7005 0x0..0x20000).
-        self.assertIn("bw_nand_read(0, BW_PROBE_START, bw_upload, BW_PROBE_SIZE)", source)
-        self.assertIn("bw_sha256(bw_upload, BW_PROBE_SIZE, base)", source)
-        self.assertIn("#define BW_PROBE_START 0x0u", source)
-        # --vendor-ram must compile the measured installed base, never the
-        # pristine boot.bin hash, or bw_serve rejects the installed fingerprint.
-        library = (ROOT / "tools/build.py").read_text()
-        self.assertIn("INSTALLED_STAGE2", library)
-        self.assertIn("-DBW_INSTALLED_BASE=", library)
-        header = (ROOT / "include/bootweb.h").read_text()
-        self.assertIn("#ifdef BW_INSTALLED_BASE", header)
+        self.assertIn("#define BW_UB_LINK_BASE   0x82000000ull", source)
 
     def test_vendor_ram_reset_and_write_entries_are_measured(self):
         source = (ROOT / "adapter/vendor_ram.c").read_text()
-        for needle in ("#define BW_UB_MTD_ERASE   0x88018CC0ull",
-                       "#define BW_UB_MTD_WRITE   0x88018DFCull",
-                       "#define BW_UB_DO_RESET    0x88018444ull",
-                       "bw_ub_delta != (uintptr_t)BW_UB_WRITE_DELTA",
-                       "mtd->flags & BW_MTD_WRITEABLE",
+        for needle in ("bw_f7005_erase_checked", "bw_f7005_write_checked",
                        "offset & (BW_PAGE_SIZE - 1u)",
                        "block & (BW_ERASE_SIZE - 1u)",
-                       "bw_write_in_window(offset, BW_PAGE_SIZE)"):
+                       "bw_write_in_window(offset, BW_PAGE_SIZE)",
+                       "bw_write_in_window(block, BW_ERASE_SIZE)"):
             self.assertIn(needle, source)
         # The F7005 image has no recoverable do_reset symbol, so the write build
         # must reset through PSCI; the read-only attach keeps the hard stop.

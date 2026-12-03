@@ -10,7 +10,7 @@ Usage:
   python3 tools/mk_f7005_img.py --timestamp 0   # reproducible, but a different hash
 
 The default timestamp reproduces the reference image recorded in README.md
-(135,144 B, whole-file CRC32 0x80582DDC, sha256 3c4b098c...).
+(129,632 B, whole-file CRC32 0xFD93A50A, sha256 57318dbf...).
 """
 import argparse
 import os
@@ -31,8 +31,8 @@ DEFAULT_TS = 1796086139  # build epoch of the reference image
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default=os.path.join(ROOT, ".build", "bootweb-write-f7005.bin"))
-    ap.add_argument("--elf", default=os.path.join(ROOT, ".build", "bootweb-write-f7005.elf"))
+    ap.add_argument("--bin", default=os.path.join(ROOT, ".build", "bootweb-write.bin"))
+    ap.add_argument("--elf", default=os.path.join(ROOT, ".build", "bootweb-write.elf"))
     ap.add_argument("--out", default=os.path.join(ROOT, os.pardir, "out", "bootweb-f7005-ubi.img"))
     ap.add_argument("--load", type=lambda s: int(s, 0), default=LOAD_ADDR)
     ap.add_argument("--entry", type=lambda s: int(s, 0), default=None)

@@ -56,15 +56,13 @@ static void env_state(struct server *s,struct output *o) {
 }
 static void state(struct server *s,int fd,int code) {
     static const char *states[]={"idle","receiving","validating","ready","queued","writing","success","failed","cancelled"};
-    static const char *layouts[]={"d840n-ubi","f7005"};
+    static const char *layouts[]={"f7005"};
     struct output o;unsigned i;const struct bw_layout_info *li;bw_zero(&o,sizeof(o));
-    /* Report the board actually detected at runtime, not the compile-time
-     * default: an F7005 build used to claim skyworth_sk-d840n here, which made
-     * the page display the wrong model and would reject its own packages. */
+    /* Report the board selected at runtime from the layout table. */
     li=bw_layout_info(s->task.layout);
     append(&o,"{\"version\":\"");append(&o,BW_VERSION);
-    append(&o,"\",\"board\":\"");append(&o,li?li->board:BW_BOARD);
-    append(&o,"\",\"model\":\"");append(&o,li?li->model:BW_BOARD);
+    append(&o,"\",\"board\":\"");append(&o,li?li->board:BW_BOARD_F7005);
+    append(&o,"\",\"model\":\"");append(&o,li?li->model:BW_BOARD_F7005);
     append(&o,"\",\"mode\":\"native\",\"notice\":\"");
     if(!s->base_known)
         append(&o,"U-Boot 指纹不在已知白名单（N19/N22），继续刷机有风险，请自行判断");
@@ -138,14 +136,6 @@ static void serve_one(struct server *s,int fast) {
         body[at-1]=0;
         if(bw_task_confirm(&s->task,id,body+split+1,r.token))reject(s,fd,s->task.error);
         else state(s,fd,202); /* execution is after close, even if reply disconnects */
-    } else if(bw_string(r.path,"/api/env-repair")&&r.length==0) {
-        char error[BW_ERROR_SIZE];error[0]=0;
-        if(!(s->writer.capabilities&BW_CAP_ENV_REPAIR)) {reject(s,fd,"env repair gate is locked");goto close;}
-        if(bw_env_repair(&s->writer,s->task.token,s->p->scratch,s->p->scratch_capacity,error)) {
-            reject(s,fd,error);goto close;
-        }
-        s->env_known=!bw_env_check(&s->writer,s->p->scratch,s->p->scratch_capacity,&s->env,error);
-        state(s,fd,200);
     } else if(bw_string(r.path,"/api/cancel")&&r.length==0) {
         if(bw_task_cancel(&s->task,r.token))reject(s,fd,s->task.error);else state(s,fd,200);
     } else if(bw_string(r.path,"/api/reboot")&&r.length==0&&s->p->reboot&&
@@ -171,31 +161,10 @@ int bw_serve(struct bw_platform *p) {
     if(!p||!p->listen||!p->accept||!p->recv||!p->send||!p->close||!p->poll||!p->milliseconds||!p->nand.read||
        !p->nand.is_bad||!p->nand.erase||!p->nand.write_page||!p->scratch||p->scratch_capacity<BW_ERASE_SIZE)return -1;
     bw_zero(&s,sizeof(s));s.p=p;s.phase="idle";
-    /* The installed partition table decides the legal write spans AND the code
-     * fingerprint window, so it must be read first. D840N V13 keeps its DTB at
-     * 0x1300000. F7005 stores no partition DTB on flash: its layout comes from
-     * the build and the base fingerprint still fails closed. */
-    {uint8_t hdr[40];uint32_t total,lay;int ok=-1;unsigned i;
-     static const uint32_t dtbs[1]={0x1300000u};
-     for(i=0;i<1&&ok;i++) {
-         if(p->nand.read(p->nand.context,dtbs[i],hdr,sizeof(hdr))||bw_be32(hdr)!=0xd00dfeed)continue;
-         total=bw_be32(hdr+4);
-         if(total<40||total>0x100000||total>p->upload_capacity)continue;
-         if(p->nand.read(p->nand.context,dtbs[i],p->upload,total))continue;
-         if(bw_fdt_detect(p->upload,total,&lay))continue;
-         p->layout=lay;ok=0;
-     }
-     if(ok){
-#if BW_PLATFORM_F7005
-         /* RAM-trial build: the rebuilt 7-partition table is not in flash yet,
-          * so the live DTB still describes the stock layout. The probe already
-          * selected F7005 (layout 1) and every write stays locked (capabilities=0). */
-         if(p->layout!=BW_LAYOUT_F7005)return -1;
-#else
-         return -1;
-#endif
-     }
-    }
+    /* The layout is selected by the adapter probe: the F7005 stores no
+     * partition DTB on flash, so the build's table entry is authoritative.
+     * Anything outside the compiled table fails closed. */
+    if(p->layout!=BW_LAYOUT_F7005)return -1;
     li=bw_layout_info(p->layout);
     if(!li||!li->base_sha256[0])return -1;
     /* Installed fingerprint comes from fixed ECC reads, never from HTTP input. */
@@ -206,36 +175,16 @@ int bw_serve(struct bw_platform *p) {
      }bw_hash_end(&h,base);}
     /* F7005: N19 and N22 share one image. An unknown base still starts the
      * service, but state() exposes a warning and the user decides whether to
-     * flash. Other layouts keep the original fail-closed check. */
+     * flash. */
     s.base_known=(uint32_t)bw_base_known(p->layout,base);
-    if(!s.base_known&&p->layout!=BW_LAYOUT_F7005)return -1;
     if(bw_task_init(&s.task,p->upload,p->upload_capacity,base,p->layout,p->token))return -1;    s.writer.context=&s;s.writer.capabilities=p->nand.capabilities;s.writer.is_bad=bad;s.writer.read=read_nand;
     s.writer.erase=erase;s.writer.write_page=write_page;s.writer.verify_boot=verify_boot;s.writer.watchdog=watchdog;s.writer.progress=report_progress;
     bw_zero(&s.env,sizeof(s.env));s.env.needs_repair=1;
-    /* The F7005 env is a standard CRC block at 0x280000 without envver. Check
-     * it read-only for display; the built-in repair template is D840N-only, so
-     * the F7005 env is never repaired here. */
-    if(p->layout==BW_LAYOUT_F7005) {
-        char env_error[BW_ERROR_SIZE];env_error[0]=0;
-        s.env_known=!bw_env_check_at(&s.writer,BW_ENV_F7005_OFFSET,p->scratch,
-                                     p->scratch_capacity,&s.env,0,env_error);
-    } else {
-        {char env_error[BW_ERROR_SIZE];env_error[0]=0;
-         s.env_known=!bw_env_check(&s.writer,p->scratch,p->scratch_capacity,&s.env,env_error);}
-        /* 方案 B（2026-11-08）：env 是哨兵/坏时自动修复，浏览器刷机无需手动点按钮。
-         * 修复失败也继续起服务（/api/state 会报 needs_repair），不阻断启动。 */
-        if(s.env_known && (s.writer.capabilities&BW_CAP_ENV_REPAIR)) {
-            int need=s.env.needs_repair || !s.env.ethaddr[0]
-                     || bw_equal(s.env.ethaddr,"f4:a2:12:34:56:78",17);
-            if(need) {
-                char rerr[BW_ERROR_SIZE];rerr[0]=0;
-                if(!bw_env_repair(&s.writer,p->token,p->scratch,p->scratch_capacity,rerr)) {
-                    char ee[BW_ERROR_SIZE];ee[0]=0;
-                    s.env_known=!bw_env_check(&s.writer,p->scratch,p->scratch_capacity,&s.env,ee);
-                }
-            }
-        }
-    }
+    /* The F7005 env is a standard CRC block at 0x280000 without envver. It is
+     * parsed read-only for display and never repaired. */
+    {char env_error[BW_ERROR_SIZE];env_error[0]=0;
+     s.env_known=!bw_env_check_at(&s.writer,BW_ENV_F7005_OFFSET,p->scratch,
+                                  p->scratch_capacity,&s.env,0,env_error);}
     if(p->listen(p->context,0xc0a80901u,80))return -1;
     bw_set_poll(watchdog,&s);
     for(;;) {

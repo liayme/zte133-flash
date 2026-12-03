@@ -1,10 +1,10 @@
-# SK-D840N bootweb
+# ZTE F7005MV3 bootweb
 
 这是独立的轻量恢复程序开发版本，不是可刷 U-Boot。
 
-已实现单页前端、无操作系统的 HTTP 服务、lwIP TCP 桥、更新包校验、固定目标 NAND 擦写引擎、单任务状态机和离线工具。厂商接口仍未完成实机适配：`adapter/vendor_unverified.c` 始终拒绝启动，不包含可用的 Flash 驱动地址。
+已实现单页前端、无操作系统的 HTTP 服务、lwIP TCP 桥、更新包校验、固定目标 NAND 擦写引擎、单任务状态机和离线工具。
 
-**尚未完成原生常驻恢复。没有生成持久化补丁、修改设备分区、擦写设备或重启设备。** `.build/bootweb-unadapted.bin` 不能当作 `uboot.bin`、串口救援镜像或 Linux 内核使用。
+默认构建仍链接 `adapter/vendor_unverified.c`，始终拒绝启动。F7005MV3 的 RAM 构建（`adapter/vendor_ram.c`，需 `--vendor-ram`）在运行时发现 MTD/以太网结构；`--vendor-write` 额外开放 kernel+root 写入。只有这类 F7005 构建产物才允许刷入，其余构建仍是未适配占位。
 
 ## 已实现与仍缺少的部分
 
@@ -53,12 +53,12 @@ if ($LASTEXITCODE -ne 0) { throw '构建失败' }
 
 ```bash
 cd bootweb
-python3 tools/build.py --vendor-ram --vendor-write --f7005 \
+python3 tools/build.py --vendor-ram --vendor-write \
     --f7005-base <设备 0x0..0x20000 的 sha256>
 python3 tools/mk_f7005_img.py
 ```
 
-`mk_f7005_img.py` 读取 `.build/bootweb-write-f7005.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：135,144 B（`0x20fe8`）、整文件 CRC32 `0x80582DDC`、sha256 `3c4b098c…dfdad92`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
+`mk_f7005_img.py` 读取 `.build/bootweb-write.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：129,632 B（`0x1fa60`）、整文件 CRC32 `0xFD93A50A`、sha256 `57318dbf…b8269f05`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
 
 ## 本机页面预览
 
@@ -70,31 +70,25 @@ python3 tools/mk_f7005_img.py
 
 设备端目标仍是 `192.168.9.1:80`，电脑静态地址 `192.168.9.2/24`。设备 2.5G 口尚未完成 bootweb 实测，不能用本机预览代替这一验收。
 
-## 更新包工具
+## 更新包格式
 
-校验现有系统包，不会刷机：
+当前只编译一张表：`f7005`（F7005MV3：u-boot 3M、others 2M（尾部 256K 放 bootweb）、parameter tags 2M、kernel 16M、ubi 233M；5 个业务分区，whole flash 视图可选，DTB 由 FIT 携带、仅校验）。bootweb 链接在 `0x93000000`，上传缓冲 120 MiB；UBI 逐 PEB 流式生成，整包上限约 120 MiB。
 
-```powershell
-& 'C:\Python313\python.exe' 'C:\UGit\openwrt\SK-D840N\ci-build-repo\bootweb\tools\package.py' inspect 'C:\path\immortalwrt-sk-d840n-sysupgrade.bin'
-```
+- 包目录为 `sysupgrade-zte_f7005mv3/`，成员为 `CONTROL`、`kernel`、`dtb`、`rootfs.ubi`（也接受官方 `sysupgrade.bin` 的 `root` 成员，无需重打包）。
+- root 是裸 squashfs 时，设备端按 libubigen 格式现场生成 UBI（`rootfs` 静态卷 + 空 `rootfs_data` 动态卷，首启格式化）；root 已是 `UBI#` 时原样写入。
+- 写入顺序固定为 `rootfs.ubi → kernel`；u-boot、env、others/bootweb、parameter tags 全部只读。
+- U-Boot 更新包一律拒绝（`U-Boot updates are not supported`），secure boot 覆盖该区域。
 
-`make-uboot` 仍做完整 boot 区比对，但 bootweb 已不接受 U-Boot 包（校验阶段直接返回 `U-Boot updates are not supported`），因此该命令只用于检出候选镜像对受保护字节的改动，不会产出可刷写包。
+新增机型时，在 `include/bootweb.h` 的 `enum bw_layout`、`src/layout.c` 的表项、`src/fdt.c` 的校验函数和 `adapter/` 常量中补一组定义即可；当前 F7005 是唯一表项（索引 0）。
 
-```powershell
-# 仅在已有经过审查的候选 boot 镜像时使用，不会自动制作常驻补丁。
-& 'C:\Python313\python.exe' 'C:\UGit\openwrt\SK-D840N\ci-build-repo\bootweb\tools\package.py' make-uboot --current-boot 'C:\path\current-boot.bin' --candidate-boot 'C:\path\candidate-boot.bin' --output 'C:\path\uboot-update.candidate.tar'
-```
-
-工具拒绝覆盖已有输出，拒绝全量 boot 载荷、未知基底和保护区变化。校验通过只证明格式与哈希一致，**不证明候选程序能启动，也不证明 BTL、ECC 或串口救援兼容**。
-
-只剩两张分区表：`d840n-ubi`（D840N V13 现役：boot 2M、bootweb 1M、kernel 16M、dtb 1M、ubi 236M，无 factory；5 个业务分区 + 只读 env 节点）和 `f7005`（F7005MV3：u-boot 3M、others 2M（尾部 256K 放 bootweb）、parameter tags 2M、kernel 16M、ubi 233M；5 个业务分区，whole flash 视图可选，DTB 由 FIT 携带、仅校验）。F7005 的 bootweb 链接在 `0x93000000`，上传缓冲 120 MiB；UBI 改为逐 PEB 流式生成，整包上限约 120 MiB。两边 root 镜像成员统一为 `rootfs.ubi`，同时接受官方 `sysupgrade.bin` 里的 `root` 成员（无需重打包）：root 是裸 squashfs 时，设备端按 libubigen 格式现场生成 UBI（`rootfs` 静态卷 + 空 `rootfs_data` 动态卷，首启格式化）；root 已是 `UBI#` 时原样写入。D840N 的 `current240`/`native241`/`recovery237`/`factory217` 历史表已删除；仍在使用旧表的设备必须先用当前表整机重刷。真实设备布局由 NAND 内容决定，不能通过网页或 `--layout` 开关改变。
+`tools/package.py` 与 `profiles/` 保留为旧 D840N 离线分析工具，不再参与设备刷写路径。
 
 ## 源码与交付说明
 
 - `src/`：校验、任务、HTTP、擦写及按键入口逻辑。
 - `include/`：平台与 NAND/原始以太网接口。
 - `adapter/`：开发入口、链接脚本、lwIP 桥和锁定的厂商适配占位。
-- `profiles/`：社区适配基底、原厂对照及前级静态分析记录。
+- `profiles/`：旧 D840N 社区的静态分析记录（仅历史参考，不参与 F7005 刷写）。
 - `tools/`：构建、校验、候选包生成、IDA 分析和后备体积检查。
 - `tests/`：合成更新包、内存 NAND、原生 HTTP 与真实 lwIP 的内存测试。
 - `docs/ADAPTATION.md`：版本与 ABI 证据，仍需完成的硬件接入。

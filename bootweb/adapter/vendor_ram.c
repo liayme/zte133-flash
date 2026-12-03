@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Minimal, gate-locked vendor attach for the RAM-only read path.
+ * Gate-locked vendor attach for the F7005MV3 RAM-only path.
  *
  * DEFAULT IS OFF. The default build still links adapter/vendor_unverified.c,
  * which returns -1 unconditionally. This file is compiled only when the
@@ -10,22 +10,17 @@
  *   watchdog                                   -> untouched (U-Boot keeps it)
  *
  * --vendor-write additionally defines BW_VENDOR_WRITE_ENABLE=1 and installs
- * the measured erase/page-write/reset entries for kernel+dtb only:
- *   erase      -> mtd_erase(mtd, erase_info{addr=block,len=0x20000})
- *   write_page -> mtd_write(mtd, offset, 0x800, &retlen, page)
- *   reboot     -> do_reset(NULL,0,0,NULL)
- * Root, env/boot header, parameter tags, the stage2 window and native/recovery
- * layouts remain locked (BW_CAP_ROOT_WRITE and those layout bits stay 0), and
- * the write build requires the exact measured reloc offset 0x17F3C000.
+ * the self-discovered erase/page-write/reset entries for kernel+root:
+ *   erase      -> mtd->_erase(mtd, erase_info{addr=block,len=0x20000})
+ *   write_page -> mtd->_write_oob(mtd, offset, ops{len=0x800,...})
+ *   reboot     -> PSCI SYSTEM_RESET
+ * Everything below the kernel (u-boot, env, others/bootweb, parameter tags)
+ * stays locked; the adapter window check is the backstop.
  *
- * NAND read and Ethernet reuse the resident U-Boot 2021.01-svn308776 ABI
- * measured on 2026-11-04 (docs/spec-bootweb-ram-20261103/spec.md P4.1):
- *   reloc_off = gd+0x98, relocaddr = gd+0x70, runtime = link + reloc_off
- *   eth_current = 0x880B1938 (struct at 0x28/0x30/0x38/0x40/0x48)
- *   RX hook slot = 0x880AD520 (patched for one recv() call, then restored)
- *   nand_info[0] = 0x880AC580, nand_read_skip_bad = 0x8801CE94,
- *   mtd_block_isbad = 0x880192C0
- * Write/reset ABI measured in docs/spec-bootweb-p7-20261104/spec.md §2.2.
+ * The vendor image is secure-boot encrypted with no recoverable symbols, so
+ * NAND and Ethernet structures are located at runtime by scanning DRAM. The
+ * measured F7005 U-Boot 2021.01 (2024-05-16) reports relocaddr=0x9F6A7000
+ * with reloc off=0x1D6A7000, i.e. link base 0x82000000.
  * Only RAM-resident state is touched. Never implement any of this through
  * run_command("nand ...") or scripts. */
 #include "platform.h"
@@ -49,23 +44,8 @@
 #ifndef BW_VENDOR_DEBUG
 #define BW_VENDOR_DEBUG 0
 #endif
-#if BW_F7005_WRITE_TEST && (!BW_PLATFORM_F7005 || !BW_VENDOR_RAM_ENABLE)
-#error "BW_F7005_WRITE_TEST requires BW_PLATFORM_F7005 and BW_VENDOR_RAM_ENABLE"
-#endif
-/* Layout 4 (F7005MV3) has no vendor stage2 window: secure boot owns everything
- * below 0x280000, so the installed-code fingerprint is the first read-only
- * erase block and every writable window moves to the rebuilt table. */
-#ifndef BW_PLATFORM_F7005
-#define BW_PLATFORM_F7005 0
-#endif
-#if BW_PLATFORM_F7005
-#define BW_PROBE_START 0x0u
-#define BW_PROBE_SIZE  0x20000u
-#define BW_PROBE_BASE  BW_BASE_F7005
-#else
-#define BW_PROBE_START BW_STAGE2_START
-#define BW_PROBE_SIZE  BW_STAGE2_SIZE
-#define BW_PROBE_BASE  BW_BASE
+#if BW_F7005_WRITE_TEST && !BW_VENDOR_RAM_ENABLE
+#error "BW_F7005_WRITE_TEST requires BW_VENDOR_RAM_ENABLE"
 #endif
 #if BW_VENDOR_WRITE_ENABLE && !BW_VENDOR_RAM_ENABLE
 #error "BW_VENDOR_WRITE_ENABLE requires BW_VENDOR_RAM_ENABLE"
@@ -77,33 +57,14 @@
 #define BW_UART_BASE 0x10d0d000u
 #define BW_UART_DR   0x04u
 
-/* Link base differs per build: D840N (community 2021.01-svn308776) relocates
- * from 0x88000000, while the F7005 vendor U-Boot 2021.01 (2024-05-16) reports
- * relocaddr=0x9F6A7000 with reloc off=0x1D6A7000, i.e. link base 0x82000000. */
-#if BW_PLATFORM_F7005
+/* The F7005 vendor U-Boot 2021.01 (2024-05-16) reports relocaddr=0x9F6A7000
+ * with reloc off=0x1D6A7000, i.e. link base 0x82000000. */
 #define BW_UB_LINK_BASE   0x82000000ull
 /* recv() loads the vendor RX hook from a fixed image-relative slot. Measured
  * 2026-11-17 on 2021.01 (2024-05-16): two RX paths do
  *   adrp x0,<page>; ldr x3,[x0,#0xe0]; cbnz x3; ...; blr x3
  * with the slot at recv_runtime + 0x9F30C (0x9f76b0e0 when recv=0x9f6cbdd4). */
 #define BW_ETH_HOOK_FROM_RECV 0x9F30Cu
-#else
-#define BW_UB_LINK_BASE   0x88000000ull
-#endif
-#define BW_UB_ETH_CURRENT 0x880B1938ull
-#define BW_UB_ETH_RX_HOOK 0x880AD520ull
-#define BW_UB_NAND_INFO0  0x880AC580ull
-#define BW_UB_NAND_READ   0x8801CE94ull
-#define BW_UB_BLOCK_ISBAD 0x880192C0ull
-/* P7.1 measured write/reset entries (link addresses; runtime = +reloc). */
-#define BW_UB_MTD_ERASE   0x88018CC0ull
-#define BW_UB_MTD_WRITE   0x88018DFCull
-#define BW_UB_DO_RESET    0x88018444ull
-/* Write callbacks are only valid for this exact measured image placement. */
-#define BW_UB_WRITE_DELTA 0x17F3C000ull
-#define BW_MTD_WRITEABLE  0x0400u
-/* First two instructions at file offset 0x20000 of the verified boot.bin. */
-#define BW_UB_IMAGE_MAGIC 0xd503201f1400000aull
 /* gd field offsets, cross-checked against bdinfo on the same boot. */
 #define BW_GD_RELOCADDR 0x70u
 #define BW_GD_RELOC_OFF 0x98u
@@ -117,12 +78,8 @@
 
 #define BW_MAX_FRAME 1536u
 /* The F7005 window starts at 0x93000000, so it can hold the package plus the
- * generated UBI. D840N keeps its measured 24 MiB buffer. */
-#ifdef BW_PLATFORM_F7005
+ * generated UBI. */
 #define BW_UPLOAD_BYTES (120u * 1024u * 1024u)
-#else
-#define BW_UPLOAD_BYTES (24u * 1024u * 1024u)
-#endif
 
 struct bw_ub_eth_dev {
     char name[16];                                    /* 0x00 */
@@ -160,9 +117,6 @@ _Static_assert(__builtin_offsetof(struct bw_ub_mtd, erasesize) == 0x10, "mtd era
 _Static_assert(__builtin_offsetof(struct bw_ub_mtd, writesize) == 0x14, "mtd writesize offset");
 _Static_assert(__builtin_offsetof(struct bw_ub_mtd, name) == 0x38, "mtd name offset");
 
-typedef int (*bw_nand_read_fn)(void *mtd, uint64_t offset, size_t *length,
-                               size_t *length_read, size_t maxsize, uint8_t *buffer);
-typedef int (*bw_block_isbad_fn)(void *mtd, uint64_t offset);
 #if BW_VENDOR_WRITE_ENABLE || BW_F7005_WRITE_TEST
 struct bw_ub_erase_info {
     struct bw_ub_mtd *mtd;  /* 0x00 */
@@ -186,44 +140,16 @@ _Static_assert(__builtin_offsetof(struct bw_ub_erase_info, addr) == 0x08, "erase
 _Static_assert(__builtin_offsetof(struct bw_ub_erase_info, len) == 0x10, "erase_info len");
 _Static_assert(__builtin_offsetof(struct bw_ub_erase_info, state) == 0x48, "erase_info state");
 _Static_assert(__builtin_offsetof(struct bw_ub_erase_info, next) == 0x50, "erase_info next");
-typedef int (*bw_mtd_erase_fn)(void *mtd, struct bw_ub_erase_info *instr);
-typedef int (*bw_mtd_write_fn)(void *mtd, uint64_t to, size_t len,
-                               size_t *retlen, const uint8_t *buffer);
-typedef void (*bw_do_reset_fn)(void *cmdtp, int flag, int argc,
-                               char *const argv[]);
-/* kernel (16 MiB @0x300000) and dtb (1 MiB @0x1300000) of the rebuilt
- * d840n-ubi table, plus the whole 236 MiB ubi partition starting at
- * 0x1400000. The boot header, stage2 window, bootweb partition and the env at
- * 0x180000 stay outside every erase/write span even if a caller passes a
- * validated-looking range; env repair uses the separate 0x180000 window below,
- * gated by BW_CAP_ENV_REPAIR. */
-#if BW_PLATFORM_F7005
 /* kernel (16 MiB @0x700000) and the whole 233 MiB ubi partition starting at
- * 0x1700000 (there is no factory partition any more). Everything below
- * 0x700000 -- including the stock 2 MiB "others" window at 0x300000 (factory
- * BootImageNum in its first 4 KiB, bootweb in its last 256 KiB) and the stock
- * "parameter tags" window at 0x500000 -- is outside every write span. There is
- * no env window: the F7005 env at 0x280000 needs its own template and is never
- * repaired. */
+ * 0x1700000 (there is no factory partition). Everything below 0x700000 --
+ * including the stock 2 MiB "others" window at 0x300000 (factory BootImageNum
+ * in its first 4 KiB, bootweb in its last 256 KiB) and the stock "parameter
+ * tags" window at 0x500000 -- is outside every write span. The F7005 env at
+ * 0x280000 is never rewritten. */
 #define BW_WRITE_START 0x700000u
 #define BW_WRITE_END   0x1700000u
 #define BW_ROOT_START  0x1700000u
 #define BW_ROOT_END    0x10000000u
-#define BW_ENV_START   0u
-#define BW_ENV_END     0u
-#else
-/* Rebuilt d840n-ubi table: kernel 16 MiB @0x300000, dtb 1 MiB @0x1300000,
- * ubi 236 MiB @0x1400000. The write window is one contiguous run from the
- * bootweb partition start to the ubi boundary; the validator's protected
- * regions (0..0x300000 for layout 0) keep boot/bootweb untouched, and this
- * window is only the adapter-level backstop. */
-#define BW_WRITE_START 0x200000u
-#define BW_WRITE_END   0x1400000u
-#define BW_ROOT_START  0x1400000u
-#define BW_ROOT_END    0x10000000u
-#define BW_ENV_START   0x180000u
-#define BW_ENV_END     0x1a0000u
-#endif
 #endif
 
 static void bw_copy_bytes(void *dst, const void *src, size_t n) {
@@ -231,12 +157,6 @@ static void bw_copy_bytes(void *dst, const void *src, size_t n) {
     const unsigned char *s = src;
     while (n--) *d++ = *s++;
 }
-#if BW_VENDOR_WRITE_ENABLE && !BW_PLATFORM_F7005
-static void bw_zero_bytes(void *dst, size_t n) {
-    unsigned char *d = dst;
-    while (n--) *d++ = 0;
-}
-#endif
 static int bw_same_text(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
@@ -378,9 +298,6 @@ static uint64_t bw_milliseconds(void *context) {
 /* Captured by bootweb_entry (adapter/entry.c) before any compiled body in this
  * image could repurpose x18. */
 extern uintptr_t bw_entry_x18;
-#if !BW_PLATFORM_F7005
-static void *bw_ub_addr(uintptr_t link) { return (void *)(link + bw_ub_delta); }
-#endif
 static int bw_ptr_in_uboot(uintptr_t p) {
     uintptr_t start = BW_UB_LINK_BASE + bw_ub_delta;
     return p >= start && p < start + 0x400000u;
@@ -410,15 +327,10 @@ static int bw_ub_init(void) {
     if (addr != BW_UB_LINK_BASE + off) return -1;
     if (addr < 0x9E000000ull || addr >= 0xA0000000ull) return -1;
     magic = *(volatile uint64_t *)(BW_UB_LINK_BASE + off);
-#if BW_PLATFORM_F7005
-    /* The vendor image is a different, secure-boot build: its first two
-     * instructions are not BW_UB_IMAGE_MAGIC, so only require a live code
-     * stream (not an erased/zero page). The gd/off/addr consistency checks
-     * above remain the real gate. */
+    /* The vendor image is a secure-boot build with no recovered magic, so only
+     * require a live code stream (not an erased/zero page). The gd/off/addr
+     * consistency checks above remain the real gate. */
     if (magic == 0 || magic == 0xffffffffffffffffull) {
-#else
-    if (magic != BW_UB_IMAGE_MAGIC) {
-#endif
         bw_log_text("[bootweb] uboot image magic=0x");
         bw_log_hex(magic, 16);
         bw_log_text("\r\n");
@@ -429,10 +341,9 @@ static int bw_ub_init(void) {
     return 0;
 }
 
-#if BW_PLATFORM_F7005
 /* ---- runtime discovery for the F7005 vendor U-Boot ----
  * No symbol table or link addresses can be recovered offline (the flashed
- * image is secure-boot encrypted and the build differs from D840N), so locate
+ * image is secure-boot encrypted), so locate
  * the live struct mtd_info that nand_init() left in DRAM. Two independent
  * read-only probes: (a) find the "spi-nand0" string, then the qwords that
  * point at it (the mtd_info name field); (b) fingerprint size/erasesize/
@@ -576,7 +487,7 @@ static int bw_f7005_is_bad(void *context, uint32_t block) {
                          (uint64_t)block * BW_ERASE_SIZE, 0, 0, 0, 0, &bw_gd_ptr);
     return rc < 0 ? -1 : (rc ? 1 : 0);
 }
-#if BW_PLATFORM_F7005 && BW_VENDOR_WRITE_ENABLE
+#if BW_VENDOR_WRITE_ENABLE
 /* /api/reboot on the F7005.  The read-only attach keeps bw_no_reboot; only the
  * write build (the one that can actually change flash) unlocks a real reset. */
 static int bw_f7005_reboot(void *context) {
@@ -588,7 +499,7 @@ static int bw_f7005_reboot(void *context) {
     return -1;
 }
 #endif
-#if BW_PLATFORM_F7005 && (BW_F7005_WRITE_TEST || BW_VENDOR_WRITE_ENABLE)
+#if BW_F7005_WRITE_TEST || BW_VENDOR_WRITE_ENABLE
 /* Write entries from the same DRAM dump: _erase@0x70, _write_oob@0xa0.
  * _read/_write (0x80/0x88) are NULL for SPI NAND, so every page goes through
  * the oob path and the controller generates ECC. */
@@ -706,7 +617,7 @@ static int bw_f7005_write_test(void) {
     return rc;
 }
 #endif /* BW_F7005_WRITE_TEST */
-#endif /* BW_PLATFORM_F7005 && (WRITE_TEST || VENDOR_WRITE) */
+#endif /* WRITE_TEST || VENDOR_WRITE */
 static int bw_f7005_read_test(void) {
     uint64_t fn = *(volatile uint64_t *)((uintptr_t)bw_mtd + BW_MTD_READ_OOB);
     uint64_t bad = *(volatile uint64_t *)((uintptr_t)bw_mtd + BW_MTD_BLOCK_BAD);
@@ -760,57 +671,6 @@ static int bw_discover_mtd(void) {
     if (bw_mtd) bw_f7005_read_test();
     return (found || refs) ? 0 : -1;
 }
-#endif
-
-/* ---- read-only NAND through the measured ECC path ---- */
-#if !BW_PLATFORM_F7005
-static int bw_nand_init(void) {
-    uintptr_t slot = (uintptr_t)bw_ub_addr(BW_UB_NAND_INFO0);
-    struct bw_ub_mtd *mtd = *(struct bw_ub_mtd **)slot;
-    if (mtd == 0 || (uintptr_t)mtd < 0x9F000000ull || (uintptr_t)mtd >= 0xA0000000ull) return -1;
-    if (mtd->size != BW_FLASH_SIZE || mtd->erasesize != BW_ERASE_SIZE ||
-        mtd->writesize != BW_PAGE_SIZE || mtd->oobsize == 0 || mtd->name == 0) return -1;
-#if BW_VENDOR_WRITE_ENABLE
-    /* Mutating calls are only valid on the exact image measured in P7.1. */
-    if (bw_ub_delta != (uintptr_t)BW_UB_WRITE_DELTA) return -1;
-    if (!(mtd->flags & BW_MTD_WRITEABLE) || !bw_same_text(mtd->name, "spi-nand0")) return -1;
-    if (!bw_ptr_in_uboot((uintptr_t)bw_ub_addr(BW_UB_MTD_ERASE)) ||
-        !bw_ptr_in_uboot((uintptr_t)bw_ub_addr(BW_UB_MTD_WRITE)) ||
-        !bw_ptr_in_uboot((uintptr_t)bw_ub_addr(BW_UB_DO_RESET))) return -1;
-#endif
-    bw_mtd = mtd;
-    return 0;
-}
-static int bw_nand_is_bad(void *context, uint32_t offset) {
-    int rc;
-    bw_block_isbad_fn fn = (bw_block_isbad_fn)bw_ub_addr(BW_UB_BLOCK_ISBAD);
-    (void)context;
-    if (!bw_mtd || offset >= BW_FLASH_SIZE || (offset & (BW_ERASE_SIZE - 1u))) return -1;
-    rc = bw_ub_call((uintptr_t)fn, (uintptr_t)bw_mtd, (uintptr_t)offset,
-                    0, 0, 0, 0, &bw_gd_ptr);
-    if (rc < 0) return -1;
-    return rc ? 1 : 0;
-}
-static int bw_nand_read(void *context, uint32_t offset, void *dst, size_t length) {
-    bw_nand_read_fn fn = (bw_nand_read_fn)bw_ub_addr(BW_UB_NAND_READ);
-    size_t done = 0;
-    (void)context;
-    if (!bw_mtd || length == 0 || (offset & (BW_PAGE_SIZE - 1u)) ||
-        (uint64_t)offset + length > bw_mtd->size) return -1;
-    while (done < length) {
-        size_t chunk = length - done;
-        size_t want, got = 0;
-        if (chunk > BW_ERASE_SIZE) chunk = BW_ERASE_SIZE;
-        want = chunk;
-        if (bw_ub_call((uintptr_t)fn, (uintptr_t)bw_mtd, (uintptr_t)(offset + done),
-                       (uintptr_t)&want, (uintptr_t)&got, (uintptr_t)chunk,
-                       (uintptr_t)((uint8_t *)dst + done), &bw_gd_ptr) != 0) return -1;
-        if (got != chunk) return -1;
-        done += chunk;
-    }
-    return 0;
-}
-#endif /* !BW_PLATFORM_F7005 */
 
 #if BW_VENDOR_WRITE_ENABLE
 /* ---- measured write/reset callbacks (kernel+root spans) ---- */
@@ -818,10 +678,8 @@ static int bw_write_in_window(uint32_t offset, uint32_t length) {
     uint64_t end = (uint64_t)offset + length;
     if (offset >= BW_WRITE_START && end <= BW_WRITE_END) return 1;
     if (offset >= BW_ROOT_START && end <= BW_ROOT_END) return 1;
-    if (offset >= BW_ENV_START && end <= BW_ENV_END) return 1;
     return 0;
 }
-#if BW_PLATFORM_F7005
 /* F7005 has no linked write symbols: these wrap the self-discovered erase and
  * _write_oob entries, still bounded by the same window checks. */
 static int bw_f7005_erase_checked(void *context, uint32_t block) {
@@ -836,43 +694,6 @@ static int bw_f7005_write_checked(void *context, uint32_t offset, const void *pa
     if (!bw_write_in_window(offset, BW_PAGE_SIZE)) return -1;
     return bw_f7005_write_page(offset, page);
 }
-#endif
-#if !BW_PLATFORM_F7005
-static int bw_nand_erase(void *context, uint32_t block) {
-    struct bw_ub_erase_info instr;
-    bw_mtd_erase_fn fn = (bw_mtd_erase_fn)bw_ub_addr(BW_UB_MTD_ERASE);
-    (void)context;
-    if (!bw_mtd || (block & (BW_ERASE_SIZE - 1u)) || block >= BW_FLASH_SIZE) return -1;
-    if (!bw_write_in_window(block, BW_ERASE_SIZE)) return -1;
-    bw_zero_bytes(&instr, sizeof(instr));
-    instr.mtd = bw_mtd;
-    instr.addr = block;
-    instr.len = BW_ERASE_SIZE;
-    if (bw_ub_call((uintptr_t)fn, (uintptr_t)bw_mtd, (uintptr_t)&instr,
-                   0, 0, 0, 0, &bw_gd_ptr) != 0) return -1;
-    return 0;
-}
-static int bw_nand_write_page(void *context, uint32_t offset, const void *page) {
-    bw_mtd_write_fn fn = (bw_mtd_write_fn)bw_ub_addr(BW_UB_MTD_WRITE);
-    size_t retlen = 0;
-    (void)context;
-    if (!bw_mtd || (offset & (BW_PAGE_SIZE - 1u))) return -1;
-    if (!bw_write_in_window(offset, BW_PAGE_SIZE)) return -1;
-    if (bw_ub_call((uintptr_t)fn, (uintptr_t)bw_mtd, (uintptr_t)offset,
-                   (uintptr_t)BW_PAGE_SIZE, (uintptr_t)&retlen,
-                   (uintptr_t)page, 0, &bw_gd_ptr) != 0) return -1;
-    return retlen == BW_PAGE_SIZE ? 0 : -1;
-}
-static int bw_ub_reboot(void *context) {
-    bw_do_reset_fn fn = (bw_do_reset_fn)bw_ub_addr(BW_UB_DO_RESET);
-    (void)context;
-    if (!bw_ub_delta) return -1;
-    bw_log_text("[bootweb] resetting via do_reset\r\n");
-    __asm__ volatile("dsb sy; isb" ::: "memory");
-    bw_ub_call((uintptr_t)fn, 0, 0, 0, 0, 0, 0, &bw_gd_ptr);
-    return -1; /* do_reset does not return; keep a defined fallback. */
-}
-#endif /* !BW_PLATFORM_F7005 */
 #endif
 
 /* ---- Ethernet: measured driver callbacks, RAM-only RX hook for one recv ---- */
@@ -901,7 +722,6 @@ void bw_rx_hook_c(void *address, int length) {
     bw_copy_bytes(copy, address, (size_t)length); /* copy before DMA buffer reuse */
     if (bw_rx.receive) bw_rx.receive(bw_rx.context, copy, (size_t)length);
 }
-#if BW_PLATFORM_F7005
 /* The vendor recv() hands each received frame to an optional callback that is
  * loaded from a page-relative 8-byte slot, with a compiled-in default:
  *   adrp Xn, page
@@ -956,11 +776,7 @@ static uintptr_t bw_eth_scan_hook_slot(void) {
     return (uintptr_t)bw_eth->recv + BW_ETH_HOOK_FROM_RECV;
 }
 static uintptr_t bw_eth_hook_slot(void) { return bw_eth_scan_hook_slot(); }
-#else
-static uintptr_t bw_eth_hook_slot(void) { return (uintptr_t)bw_ub_addr(BW_UB_ETH_RX_HOOK); }
-#endif
 static int bw_eth_init(void) {
-#if BW_PLATFORM_F7005
     /* The vendor image exposes no eth_current symbol, so locate the unique
      * eth0 eth_device by name and require all four driver callbacks to point
      * into the relocated U-Boot. Measured 2026-11-17: state=1 (halted by the
@@ -978,13 +794,6 @@ static int bw_eth_init(void) {
         break;
     }
     if (!dev) return -1;
-#else
-    uintptr_t slot = (uintptr_t)bw_ub_addr(BW_UB_ETH_CURRENT);
-    struct bw_ub_eth_dev *dev = *(struct bw_ub_eth_dev **)slot;
-    if (dev == 0 || (uintptr_t)dev < 0x9F000000ull || (uintptr_t)dev >= 0xA0000000ull) return -1;
-    if (!bw_ptr_in_uboot((uintptr_t)dev->init) || !bw_ptr_in_uboot((uintptr_t)dev->send) ||
-        !bw_ptr_in_uboot((uintptr_t)dev->recv)) return -1;
-#endif
     bw_eth = dev;
     bw_copy_bytes(bw_mac, dev->mac, sizeof(bw_mac));
     return 0;
@@ -1150,7 +959,6 @@ int bw_vendor_probe(struct bw_platform *p) {
     (void)p;
     return -1; /* hard stop: default build never starts the service */
 #else
-    char base[65];
     if (!p) return -1;
     /* Keep every mutating and unverified path locked until reads are proven. */
     p->nand.context = p;
@@ -1168,11 +976,7 @@ int bw_vendor_probe(struct bw_platform *p) {
     p->scratch = bw_scratch;
     p->scratch_capacity = sizeof(bw_scratch);
     p->token[0] = 0;
-#if BW_PLATFORM_F7005
     p->layout = BW_LAYOUT_F7005;
-#else
-    p->layout = BW_LAYOUT_D840N;
-#endif
     p->listen = bw_no_listen;
     p->accept = bw_no_accept;
     p->recv = bw_no_recv;
@@ -1183,7 +987,7 @@ int bw_vendor_probe(struct bw_platform *p) {
     p->reboot = bw_no_reboot;
     p->stop_requested = bw_no_stop;
 #if BW_VENDOR_WRITE_ENABLE
-    bw_progress(p, "attach-gate-open (kernel+dtb writes need token+confirm)", 0, 0);
+    bw_progress(p, "attach-gate-open (kernel+root writes need token+confirm)", 0, 0);
 #else
     bw_progress(p, "attach-gate-open (write/erase/reset locked)", 0, 0);
 #endif
@@ -1198,13 +1002,11 @@ int bw_vendor_probe(struct bw_platform *p) {
     bw_log_hex(BW_UB_LINK_BASE + bw_ub_delta, 8);
     bw_log_text("\r\n");
 
-#if BW_PLATFORM_F7005
     /* Self-discovery route: the vendor image yields no symbol addresses, so
      * locate struct mtd_info by geometry and use its own read_oob/isbad
      * callbacks. Writes stay locked (capabilities=0, erase/write_page are the
-     * bw_no_* stubs), and the 24 MiB upload buffer serves the DTB probe and
+     * bw_no_* stubs), and the 120 MiB upload buffer serves the DTB probe and
      * the in-RAM package task. */
-    (void)base;
     if (bw_discover_mtd()) {
         bw_progress(p, "discover-rejected: mtd_info not found in DRAM", 0, 0);
         return -1;
@@ -1221,53 +1023,11 @@ int bw_vendor_probe(struct bw_platform *p) {
     p->nand.erase = bw_f7005_erase_checked;
     p->nand.write_page = bw_f7005_write_checked;
     p->reboot = bw_f7005_reboot;
-    bw_progress(p, "attach-readwrite: kernel+dtb+root install unlocked", 0, 0);
+    bw_progress(p, "attach-readwrite: kernel+root install unlocked", 0, 0);
 #else
     bw_progress(p, "attach-readonly: mtd discovered, writes locked", 0, 0);
 #endif
     return 0;
-#else
-    /* BW_BASE for this RAM-trial build is the measured installed stage2
-     * (tools/build.py INSTALLED_STAGE2): this board runs the layer2 boot
-     * image, which differs from pristine boot.bin by 76 B inside the
-     * 0x80000-0xa0000 environment block. */
-    if (bw_nand_init() || bw_nand_read(0, BW_PROBE_START, bw_upload, BW_PROBE_SIZE)) {
-        bw_progress(p, "probe-rejected: NAND ECC read unavailable", 0, 0);
-        return -1;
-    }
-    bw_sha256(bw_upload, BW_PROBE_SIZE, base);
-    /* Always log the measured value: an unmeasured layout-4 build can be booted
-     * once to read the fingerprint off the console, then rebuilt with
-     * --f7005-base <sha256>. Empty expected value fails closed. */
-    bw_log_text("[bootweb] nand: read ok, base sha256=");
-    bw_log_text(base);
-    bw_log_text("\r\n");
-    if (!BW_PROBE_BASE[0] || !bw_same_text(base, BW_PROBE_BASE)) {
-        bw_progress(p, "probe-rejected: installed code hash mismatch/unmeasured", 0, 0);
-        return -1;
-    }
-
-    p->nand.read = bw_nand_read;
-    p->nand.is_bad = bw_nand_is_bad;
-    p->upload = bw_upload;
-    p->upload_capacity = sizeof(bw_upload);
-#if BW_VENDOR_WRITE_ENABLE
-    /* 2026-11-08 batch B: ROOT_WRITE + NATIVE_LAYOUT + ENV_REPAIR opened.
-     * Root is the full 236 MiB @0x1400000 in the rebuilt d840n-ubi table
-     * (the old 241 MiB @0xf00000 span is retired with the legacy tables);
-     * env repair is the separate 0x180000..0x1a0000 window. Recovery layout
-     * stays closed (bit 6 = 0). */
-    p->nand.capabilities = BW_REQUIRED | BW_CAP_ROOT_WRITE | BW_CAP_NATIVE_LAYOUT;
-#if !BW_PLATFORM_F7005
-    /* The F7005 env template is not written until its erase window is measured. */
-    p->nand.capabilities |= BW_CAP_ENV_REPAIR;
-#endif
-    p->nand.erase = bw_nand_erase;
-    p->nand.write_page = bw_nand_write_page;
-    p->reboot = bw_ub_reboot;
-#endif
-    return 0;
-#endif /* !BW_PLATFORM_F7005 */
 #endif
 }
 

@@ -13,15 +13,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [ROOT / "src" / (name + ".c") for name in
            ("hash", "json", "fdt", "layout", "package", "ubi", "flash", "env", "task", "http", "entry_gate")]
-# The rebuilt bootweb lives in its own partition @0x200000 and is only ever
-# booted by the V13 layer2 bootcmd, so the release RAM/write attach verifies
-# against the V13 stage2 fingerprint (0x20000..0x180000 of uboot-layer2.bin,
-# identical to BW_BASE_V13; the V11-era measurement 16e789a3… is retired with
-# the old 0x1e0000 bootweb tail). Used ONLY by --vendor-ram/--vendor-write;
-# test builds override with -DBW_TEST_BASE*/-DBW_TEST_BASE_V13.
-INSTALLED_STAGE2 = "0909b96af91909eda0b005cc7bf89712bb60ff9dc38ecb1b0af9b9d801ed6ab7"
-
-
 def lwip_sources(path):
     core = [path / ("core/" + x + ".c") for x in
             ("init", "def", "inet_chksum", "ip", "mem", "memp", "netif", "pbuf",
@@ -48,25 +39,20 @@ def main():
                              "default stays the unconditional hard stop")
     parser.add_argument("--vendor-write", action="store_true",
                         help="ALSO enable the measured erase/page-write/reset callbacks "
-                             "(BW_VENDOR_WRITE_ENABLE=1; implies --vendor-ram; F7005 root+kernel, "
-                             "D840N root+dtb+kernel+env)")
-    parser.add_argument("--f7005", action="store_true",
-                        help="select the F7005MV3 (layout 1) platform adapter: base window "
-                             "0x0..0x20000, kernel/ubi write windows, bootweb in the others "
-                             "tail, no env repair")
+                             "(BW_VENDOR_WRITE_ENABLE=1; implies --vendor-ram; root+kernel only)")
     parser.add_argument("--f7005-base", metavar="SHA256", default="",
-                        help="expected SHA256 of the F7005 read-only 0x0..0x20000 block "
-                             "(implies --f7005). Empty logs the measured value and fails closed")
+                        help="expected SHA256 of the F7005 read-only 0x0..0x20000 block. "
+                             "Empty logs the measured value and fails closed")
     parser.add_argument("--f7005-write-test", action="store_true",
                         help="ALSO enable the F7005 erase/page-write path and run a single-block "
                              "erase/write/verify/erase test inside the kernel window, choosing "
                              "only an already-erased block "
-                             "(BW_F7005_WRITE_TEST=1; requires --vendor-ram --f7005)")
+                             "(BW_F7005_WRITE_TEST=1; requires --vendor-ram)")
     args = parser.parse_args()
     if args.vendor_write:
         args.vendor_ram = True
-    if args.f7005_write_test and not (args.vendor_ram and (args.f7005 or args.f7005_base)):
-        parser.error("--f7005-write-test requires --vendor-ram --f7005")
+    if args.f7005_write_test and not args.vendor_ram:
+        parser.error("--f7005-write-test requires --vendor-ram")
     zig = args.zig.resolve()
     if not zig.is_file():
         parser.error("provide --zig; no compiler was found")
@@ -75,7 +61,6 @@ def main():
     flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-builtin",
              "-I" + str(ROOT / "include"), "-I" + str(ROOT / "src"), "-I" + str(build)]
     suffix = ".dll" if sys.platform == "win32" else ".so"
-    fake = hashlib.sha256(b"B" * 0x160000).hexdigest()
     fake_f7005 = hashlib.sha256(b"B" * 0x20000).hexdigest()
     host_flags = [*flags, *(["-fsanitize=undefined", "-fsanitize-trap=undefined"] if args.ubsan else [])]
     command = [str(zig), "cc", *host_flags, *map(str, SOURCES), "-shared"]
@@ -84,9 +69,8 @@ def main():
     subprocess.run([*command, '-DBW_BASE_F7005="' + args.f7005_base + '"',
                     "-o", str(build / ("bootweb" + suffix))], check=True)
     if args.test_core:
-        subprocess.run([*command, '-DBW_TEST_BASE="' + fake + '"',
-                        '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"',
-                        '-DBW_TEST_BASE_V13="' + fake + '"', "-o",
+        subprocess.run([*command, '-DBW_TEST_BASE="' + fake_f7005 + '"',
+                        '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"', "-o",
                         str(build / ("bootweb-test" + suffix))], check=True)
     if not args.host_only or args.test_service:
         html = (ROOT / "web/index.html").read_bytes()
@@ -96,11 +80,9 @@ def main():
             "static const unsigned char bw_page[]={" + ",".join(map(str, html)) + "};\n",
             encoding="utf-8", newline="\n")
     if args.test_service:
-        # Enable the F7005 fallback so the shared service test can preset
-        # layout 1 without an on-flash marker; D840N still probes its DTB.
-        subprocess.run([*command, str(ROOT / "src/service.c"), '-DBW_TEST_BASE="' + fake + '"',
+        subprocess.run([*command, str(ROOT / "src/service.c"),
+                        '-DBW_TEST_BASE="' + fake_f7005 + '"',
                         '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"',
-                        '-DBW_TEST_BASE_V13="' + fake + '"', "-DBW_PLATFORM_F7005=1",
                         "-o", str(build / ("bootweb-service-test" + suffix))], check=True)
     if not args.host_only or args.test_net:
         lwip = args.lwip_dir.resolve()
@@ -115,10 +97,7 @@ def main():
     if not args.host_only:
         if args.vendor_ram:
             define = ["-DBW_VENDOR_RAM_ENABLE=1",
-                      '-DBW_INSTALLED_BASE="' + INSTALLED_STAGE2 + '"',
                       '-DBW_BASE_F7005="' + args.f7005_base + '"']
-            if args.f7005 or args.f7005_base:
-                define.append("-DBW_PLATFORM_F7005=1")
             if args.vendor_write:
                 define.append("-DBW_VENDOR_WRITE_ENABLE=1")
                 name = "bootweb-write"
@@ -127,20 +106,12 @@ def main():
             if args.f7005_write_test:
                 define.append("-DBW_F7005_WRITE_TEST=1")
                 name += "-wtest"
-            if args.f7005 or args.f7005_base:
-                name += "-f7005"
             attach = [str(ROOT / "adapter/vendor_ram.c"), *define]
         else:
             attach = [str(ROOT / "adapter/vendor_unverified.c")]
             name = "bootweb-unadapted"
         elf = build / (name + ".elf")
-        ld = ROOT / "adapter/standalone.ld"
-        if args.f7005 or args.f7005_base:
-            ld = build / "standalone-f7005.ld"
-            ld.write_text(
-                (ROOT / "adapter/standalone.ld").read_text(encoding="utf-8")
-                .replace("0x98000000", "0x93000000"), encoding="utf-8")
-        link = ["-Wl,-T," + str(ld), "-Wl,-e,bootweb_standalone"]
+        link = ["-Wl,-T," + str(ROOT / "adapter/standalone.ld"), "-Wl,-e,bootweb_standalone"]
         subprocess.run([str(zig), "cc", *flags, "-target", "aarch64-freestanding-none",
                         "-ffreestanding", "-ffixed-x18", "-fno-stack-protector", "-mno-outline-atomics", "-nostdlib",
                         "-I" + str(ROOT / "adapter/lwip"), "-I" + str(lwip / "include"),
@@ -151,9 +122,8 @@ def main():
         subprocess.run([str(zig), "objcopy", "--output-target", "binary", str(elf),
                         str(build / (name + ".bin"))], check=True)
     if args.vendor_write:
-        print("Built C core. WRITE build: erase/page-write/reset are live for root+kernel "
-              "(D840N also dtb), plus the gated env-repair block; stage2/recovery stay locked. "
-              "No device was contacted.")
+        print("Built C core. WRITE build: erase/page-write/reset are live for root+kernel; "
+              "u-boot/env/bootweb/parameter tags stay locked. No device was contacted.")
     elif args.f7005_write_test:
         print("Built C core. F7005 WRITE TEST build: erase/_write_oob run once on an "
               "already-erased block in 0xb00000..0xf00000, then the block is erased again. "

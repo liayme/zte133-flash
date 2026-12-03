@@ -51,7 +51,7 @@ int bw_fdt_layout(const uint8_t *, size_t, uint32_t, char *);
 /* Container gate for a FIT (.itb) kernel member; verifies structure only. */
 int bw_fit_check(const uint8_t *, size_t, char *);
 int bw_fit_dtb(const uint8_t *, size_t, const uint8_t **, size_t *, char *);
-/* Maps an installed partition DTB to its layout id; fails closed when the
- * table matches neither supported layout (D840N V13 / F7005MV3). */
+/* Maps a partition DTB to its layout id; fails closed unless it validates
+ * against a table compiled into this build (today only F7005MV3). */
 int bw_fdt_detect(const uint8_t *, size_t, uint32_t *);
 #endif

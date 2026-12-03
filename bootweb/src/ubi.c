@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Minimal libubigen port for the F7005/D840N recovery image.
+ * Minimal libubigen port for the F7005 recovery image.
  *
  * The input is the raw squashfs "root" member of a standard OpenWrt
  * sysupgrade.bin. The output is the exact PEB stream ubinize would produce for

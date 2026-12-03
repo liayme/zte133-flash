@@ -40,36 +40,21 @@ int atoi(const char *s) {
  * Not pressed (or released before 3 s) → return to U-Boot immediately.
  * Held >= 3 s → proceed to bw_vendor_attach.
  *
- * Pin map, SK-D840N (V1 bench-verified 2026-11-08):
- *   Reset = gpio0 line0 = pinctrl pin14
- *   pin14 mux  = 0x10e20000 bits[30:29], GPIO function = 01
- *   data       = 0x10d10014 bit0, active-low (0 = pressed)
- *
  * Pin map, F7005MV3 (bench-measured 2026-11-18):
  *   Reset = gpio0 line4 = pinctrl pin3 (gpio-ranges: line 1..14 -> pin 0..13)
  *   pin3 mux   = 0x10e20000 bits[11:9], GPIO function = 11
  *   data       = 0x10d10014 bit4, active-low (1 released, 0 pressed)
  *   Measured by scanning gpiotest gvalue 0..69 with the key released and
- *   held: only line 4 changes, so line 0 (the D840N pin) can never gate here.
+ *   held: only line 4 changes.
  *
- * U-Boot defaults the D840N pin to 00 (non-GPIO), so the input path is
- * closed until we RMW it to 01. The F7005 pin already reads as GPIO (11) in
- * the vendor U-Boot, and the RMW is a no-op there. The original value is
- * always restored after sampling.
+ * The F7005 pin already reads as GPIO (11) in the vendor U-Boot, and the RMW
+ * is a no-op there. The original value is always restored after sampling.
  * Iron law: never touch GPIO DIR/output registers (read-only input). */
-#if BW_PLATFORM_F7005
 #define BW_RESET_PINMUX   0x10e20000u
 #define BW_RESET_MUX_MASK 0x00000e00u  /* bits[11:9] */
 #define BW_RESET_MUX_GPIO 0x00000600u  /* bits[11:9] = 11 */
 #define BW_RESET_DATA     0x10d10014u
 #define BW_RESET_BIT      0x10u        /* mask for line 4, not the bit number */
-#else
-#define BW_RESET_PINMUX   0x10e20000u
-#define BW_RESET_MUX_MASK 0x60000000u  /* bits[30:29] */
-#define BW_RESET_MUX_GPIO 0x20000000u  /* bits[30:29] = 01 */
-#define BW_RESET_DATA     0x10d10014u
-#define BW_RESET_BIT      1u
-#endif
 /* How long to wait for a press before falling back to a normal boot. Measured
  * cold-boot timing (F7005MV3, 2026-11-18): vendor key check ~3.4 s after
  * power-on, this entry ~3.7 s, so without a wait the usable press window is
@@ -124,7 +109,6 @@ static int bw_reset_pressed(void *context) {
  * different register (0x10e20000) and is not touched here.  GPIO registers
  * are 16-bit (the driver uses readw/writew).  A normal-boot exit puts the mux
  * and DIR back; serve keeps them. */
-#if BW_PLATFORM_F7005
 #define BW_LED_BANK      0x10d10100u
 #define BW_LED_SET       (BW_LED_BANK + 0x18u)
 #define BW_LED_CLEAR     (BW_LED_BANK + 0x1cu)
@@ -180,15 +164,6 @@ static void bw_led_service_ready(void) {
     }
     bw_led_apply(1);
 }
-#else
-static int bw_led_ready;
-static void bw_led_apply(int on) { (void)on; }
-static int bw_led_init(void) { return 0; }
-static void bw_led_cb(void *context, int on) { (void)context; (void)on; }
-static void bw_led_off(void) { }
-static void bw_led_restore(void) { }
-static void bw_led_service_ready(void) { }
-#endif
 
 static int bw_reset_gate(void) {
     volatile uint32_t *pinmux = (volatile uint32_t *)BW_RESET_PINMUX;
@@ -264,8 +239,7 @@ int bootweb_entry(int argc,char *const argv[]) {
      * the resident U-Boot code. */
     __asm__ volatile("str x18, %0" :: "m"(bw_entry_x18) : "memory");
     /* Called by a VERIFIED command ABI, retaining the caller's SP/x18.
-     * 0x98000000 is selected from the measured DRAM map, but entry is still
-     * unproven until the serial test in section D. */
+     * 0x93000000 is the measured F7005 DRAM placement. */
     for(b=__bss_start;b<__bss_end;b++)*b=0;memset(&p,0,sizeof(p));
     /* Second entry of the same bootm (BOOTM_STATE_OS_GO after FAKE_GO):
      * everything already ran on the first entry, so just return and let the
@@ -276,7 +250,7 @@ int bootweb_entry(int argc,char *const argv[]) {
         return 0;
     }
     bw_entry_stage=2;
-    /* Manual override (2026-11-09): `bootm 0x98000000 serve` passes "serve"
+    /* Manual override (2026-11-09): `bootm 0x93000000 serve` passes "serve"
      * as a standalone-image argument, forcing service mode without the
      * Reset-button 3 s hold and without touching the pinmux. U-Boot's
      * standalone boot calls entry(argc - 1, &argv[1]), so the flag lands in
@@ -284,26 +258,16 @@ int bootweb_entry(int argc,char *const argv[]) {
     force=0;
     if(argc>0&&argv)for(i=0;i<argc;i++)if(argv[i]&&!strcmp(argv[i],"serve"))force=1;
     if(force)bw_led_init();   /* no key to press: claim lamps for the ready blink */
-    /* V3 Reset gate: held 3 s -> service. Not held: still probe read-only so a
-     * factory-sentinel or broken env can fail safe into the service too.
-     * F7005MV3 uses gpio0 line4 (pin3) and the D840N uses gpio0 line0
-     * (pin14); bw_reset_gate() selects the right pair at compile time. */
+    /* F7005MV3 Reset gate: held 3 s -> service. A normal boot still probes
+     * read-only to publish the NAND path, then returns without starting the
+     * network stack; the F7005 env at 0x280000 is parsed by the service only. */
     gate=force?1:bw_reset_gate();
     if(gate)bw_led_service_ready();   /* 3 short blinks, then steady on */
     if(bw_vendor_probe(&p)) {
         if(!gate) { bw_led_off(); bw_led_restore(); }
         return gate?1:0;
     }
-    /* The D840N env block lives at 0x180000; the F7005 one is at 0x280000 and
-     * carries a different template, so layout 1 deliberately reports it as
-     * unknown and never repairs it (see service.c).  Probing 0x180000 here
-     * would read U-Boot's own image, fail the CRC and force the web service on
-     * every normal boot. */
-    if(!gate&&p.layout==BW_LAYOUT_F7005) {
-        bw_led_off(); bw_led_restore();
-        return 0;
-    }
-    if(!gate&&!bw_env_needs_service(&p.nand,p.scratch,p.scratch_capacity)) {
+    if(!gate) {
         bw_led_off(); bw_led_restore();
         return 0;
     }

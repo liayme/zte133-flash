@@ -4,7 +4,7 @@
 
 ## 已知现场情况
 
-设备为 SK-D840N / ZX279133，512 MiB RAM、256 MiB SPI NAND。通过当前 Linux 只读访问确认过社区 `svn308776` stage2 的哈希及当前 240 MiB root + 1 MiB scratch 布局。这不等于验证了 U-Boot 中的 NAND API。
+设备为 ZTE F7005MV3 / ZX279133，512 MiB RAM、256 MiB SPI NAND。通过当前 Linux 只读访问确认过 `0x0..0x20000` 指纹窗口与 5 分区布局（kernel `0x700000`、ubi `0x1700000`）。这不等于验证了所有 U-Boot 版本中的 NAND API。
 
 现有 Linux 日志出现 JFFS2 数据 CRC 告警；即使 bad_blocks 和 ecc_failures 为 0，也不能声明存储完全正常。实机升级测试前需要保留这些告警及现有数据，不应先格式化根分区来消除现象。
 
@@ -52,7 +52,7 @@ Reset、前级串口装载与掉电条件需要现场操作。硬件状态与串
 
 ### 系统损坏但 U-Boot 仍可运行
 
-先尝试经过验证的 Reset 或串口恢复入口。没有常驻入口时，使用已验证的 TFTP/RAM 救援 Linux；不要启动依赖损坏 root 的刷写工具。RAM 环境中核对实际布局和基底，再通过同一 ECC/坏块策略恢复系统，写入顺序仍为 root、kernel（D840N 为 root、dtb、kernel）。每项都读回，再重启验证。
+先尝试经过验证的 Reset 或串口恢复入口。没有常驻入口时，使用已验证的 TFTP/RAM 救援 Linux；不要启动依赖损坏 root 的刷写工具。RAM 环境中核对实际布局和基底，再通过同一 ECC/坏块策略恢复系统，写入顺序为 root、kernel。每项都读回，再重启验证。
 
 目前 bootweb 的 RAM 执行、TFTP 启动文件、具体命令与地址尚未组成一条实测链，所以这里没有给出可直接复制的刷写命令。
 

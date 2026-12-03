@@ -9,7 +9,7 @@ import sys
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
-LAYOUTS = {"d840n-ubi": 0, "f7005": 1}
+LAYOUTS = {"f7005": 0}
 STATES = ("idle", "receiving", "validating", "ready", "queued", "writing", "success", "failed", "cancelled")
 MAX_UPLOAD = 0x0FA10000
 
@@ -96,7 +96,6 @@ class Core:
             "bw_execute": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Port), C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_env_check": ([C.POINTER(Port), C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_void_p], C.c_int),
             "bw_env_check_at": ([C.POINTER(Port), C.c_uint32, C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_int, C.c_void_p], C.c_int),
-            "bw_env_repair": ([C.POINTER(Port), C.c_char_p, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_task_init": ([C.POINTER(Task), C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.c_char_p], C.c_int),
             "bw_task_begin": ([C.POINTER(Task), C.c_size_t, C.c_uint64], C.c_int),
             "bw_task_feed": ([C.POINTER(Task), C.c_void_p, C.c_size_t], C.c_int),
@@ -110,10 +109,10 @@ class Core:
             fn = getattr(self.lib, name)
             fn.argtypes, fn.restype = args, result
 
-    def base_for(self, layout="d840n-ubi"):
+    def base_for(self, layout="f7005"):
         return self.bases[layout]
 
-    def validate(self, data, *, base=None, layout="d840n-ubi"):
+    def validate(self, data, *, base=None, layout="f7005"):
         if not 1536 <= len(data) <= MAX_UPLOAD:
             raise ValidationError("upload length outside fixed limits")
         result, error = Result(), C.create_string_buffer(192)

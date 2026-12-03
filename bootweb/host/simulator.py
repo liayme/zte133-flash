@@ -7,10 +7,9 @@ ERASE_SIZE, PAGE_SIZE, FLASH_SIZE = 0x20000, 0x800, 0x10000000
 
 
 class SparseNand:
-    def __init__(self, boot, *, capabilities=0xff, progress=None, layout="d840n"):
+    def __init__(self, boot, *, capabilities=0xff, progress=None, layout="f7005"):
         if len(boot) != 0x200000:
             raise ValueError("simulated boot seed must be exactly 2 MiB")
-        self.f7005 = layout == "f7005"
         self.blocks = {off: bytearray(boot[off:off + ERASE_SIZE])
                        for off in range(0, len(boot), ERASE_SIZE)}
         self.bad, self.fail_erase, self.fail_write, self.fail_read = set(), set(), set(), set()
@@ -66,12 +65,8 @@ class SparseNand:
                 self.blocks[offset + at] = bytearray(chunk.ljust(ERASE_SIZE, b"\xff"))
 
     def writable(self, off, size):
-        if self.f7005:
-            return (0x700000 <= off and off + size <= 0x1700000 or
-                    0x1700000 <= off and off + size <= FLASH_SIZE)
-        return (0x180000 <= off and off + size <= 0x1A0000 or   # env repair window
-                0x300000 <= off and off + size <= 0x1400000 or  # kernel + dtb
-                0x1400000 <= off and off + size <= FLASH_SIZE)  # ubi root
+        return (0x700000 <= off and off + size <= 0x1700000 or
+                0x1700000 <= off and off + size <= FLASH_SIZE)
 
     def _erase(self, ctx, off):
         try:
@@ -84,7 +79,7 @@ class SparseNand:
                 # An erased block is sparse. Existing zero-filled data disappears.
                 self.blocks.pop(off, None)
                 if self.mutate_protected:
-                    self.blocks[0x180000][0] ^= 1
+                    self.blocks[0][0] ^= 1
                     self.mutate_protected = False
             return 0
         except Exception as error:

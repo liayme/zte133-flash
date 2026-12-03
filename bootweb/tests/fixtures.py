@@ -8,7 +8,7 @@ import tarfile
 import zlib
 
 
-BOARD = "skyworth_sk-d840n"
+BOARD = "zte_f7005mv3"
 PREFIX = "sysupgrade-" + BOARD
 F7005_BOARD = "zte_f7005mv3"
 F7005_PREFIX = "sysupgrade-" + F7005_BOARD
@@ -135,58 +135,6 @@ UBI_BOOTARGS = ("root=/dev/ubiblock0_0 ubi.mtd=ubi ubi.block=0,rootfs "
                 "rootfstype=squashfs ro rootwait console=ttyAMA0,115200n8")
 
 
-def fdt_d840nubi(*, board="skyworth,sk-d840n", bootargs=UBI_BOOTARGS, changes=None,
-                      readonly=True, alias_changes=None, extra=None):
-    """Rebuilt D840N DTB (d840n-ubi): boot/bootweb/kernel/dtb/ubi in DT
-    order plus the read-only u-boot-env aux node (last, overlaps boot, no
-    alias). mtd1..mtd5 pin the five real partitions and /chosen carries the
-    UBI bootargs verbatim (CONFIG_CMDLINE_FROM_BOOTLOADER)."""
-    parts = {"boot": (0x0, 0x200000), "bootweb": (0x200000, 0x100000),
-             "kernel": (0x300000, 0x1000000), "dtb": (0x1300000, 0x100000),
-             "ubi": (0x1400000, 0xec00000), "u-boot-env": (0x180000, 0x20000)}
-    parts.update(changes or {})
-    if extra:
-        parts[extra[0]] = extra[1]
-    strings = bytearray()
-    offsets = {}
-
-    def prop(name, value):
-        if name not in offsets:
-            offsets[name] = len(strings)
-            strings.extend(name.encode() + b"\0")
-        return struct.pack(">III", 3, len(value), offsets[name]) + value + bytes(-len(value) % 4)
-
-    def node(name, properties, children=()):
-        text = name.encode() + b"\0"
-        return (struct.pack(">I", 1) + text + bytes(-len(text) % 4) +
-                b"".join(prop(*p) for p in properties.items()) + b"".join(children) + struct.pack(">I", 2))
-
-    nodes = []
-    for label, (off, size) in parts.items():
-        props = {"label": label.encode() + b"\0", "reg": struct.pack(">II", off, size)}
-        if label in ("boot", "u-boot-env") and readonly:
-            props["read-only"] = b""
-        nodes.append(node("partition@" + format(off, "x"), props))
-    mtds = {"boot": 1, "bootweb": 2, "kernel": 3, "dtb": 4, "ubi": 5}
-    aliases = {("mtd" + str(mtds[label])):
-               ("/flash/partitions/partition@" + format(parts[label][0], "x")).encode() + b"\0"
-               for label in mtds if label in parts}
-    for name, value in (alias_changes or {}).items():
-        if value is None:
-            aliases.pop(name, None)
-        else:
-            aliases[name] = value
-    chosen = {} if bootargs is None else {"bootargs": bootargs.encode() + b"\0"}
-    table = node("partitions", {"compatible": b"fixed-partitions\0",
-                                "#address-cells": struct.pack(">I", 1),
-                                "#size-cells": struct.pack(">I", 1)}, nodes)
-    tree = node("", {"compatible": board.encode() + b"\0zte,zx279133\0"},
-                [node("aliases", aliases), node("chosen", chosen), node("flash", {}, [table])])
-    tree += struct.pack(">I", 9)
-    return (struct.pack(">10I", 0xd00dfeed, 56 + len(tree) + len(strings), 56,
-                        56 + len(tree), 40, 17, 16, 0, len(strings), len(tree)) + bytes(16) + tree + strings)
-
-
 def ubi(length=0x20000):
     """One PEB-aligned UBI stream: EC header magic followed by erased pages."""
     data = bytearray(b"\xff" * length)
@@ -219,14 +167,14 @@ def tar(items, *, directory=None, format=tarfile.USTAR_FORMAT):
     return output.getvalue()
 
 
-def meta(board=BOARD, devices=("skyworth,sk-d840n", "zte,133")):
+def meta(board=BOARD, devices=("zte,f7005mv3",)):
     return {"metadata_version": "1.1", "compat_version": "1.0",
             "supported_devices": list(devices),
             "version": {"board": board, "target": "zte/zx279133"}}
 
 
 def meta_f7005():
-    return meta(board=F7005_BOARD, devices=("zte,f7005mv3",))
+    return meta()
 
 
 def trailer(data, payload, kind=1):
@@ -239,19 +187,13 @@ def sys_parts_f7005():
             "dtb": fdt_f7005(), "rootfs.ubi": ubi()}
 
 
-def sys_parts_d840nubi():
-    return {"CONTROL": ("BOARD=" + BOARD + "\n").encode(), "kernel": uimage(),
-            "dtb": fdt_d840nubi(), "rootfs.ubi": ubi()}
-
-
 def system(parts=None, *, metadata=None, metadata_raw=None,
            extras=(), directory=None, prefix=PREFIX, format=tarfile.USTAR_FORMAT):
-    parts = sys_parts_d840nubi() if parts is None else parts
+    parts = sys_parts_f7005() if parts is None else parts
     # Metadata must match the CONTROL board of the package (bootweb checks it
     # against the runtime layout, not a compile-time board).
     if metadata is None and metadata_raw is None:
-        metadata = meta_f7005() if parts.get("CONTROL", b"").startswith(
-            ("BOARD=" + F7005_BOARD + "\n").encode()) else meta()
+        metadata = meta()
     data = tar([(prefix + "/" + name, value) for name, value in parts.items()] + list(extras),
                directory=prefix + "/" if directory is None else directory, format=format)
     payload = json.dumps(metadata).encode() if metadata_raw is None else metadata_raw
@@ -261,7 +203,7 @@ def system(parts=None, *, metadata=None, metadata_raw=None,
 def boot_parts(base, payload=None, *, changes=None):
     payload = b"C" * 0x160000 if payload is None else payload
     digest = hashlib.sha256(payload).hexdigest()
-    control = ("FORMAT=sk-d840n-uboot-v1\nBOARD=" + BOARD + "\nBASE_SHA256=" + base +
+    control = ("FORMAT=f7005-uboot-v1\nBOARD=" + BOARD + "\nBASE_SHA256=" + base +
                "\nPAYLOAD_SHA256=" + digest + "\nPAYLOAD_BYTES=1441792\n").encode()
     parts = {"CONTROL": control, "uboot.bin": payload,
              "sha256sums": (hashlib.sha256(control).hexdigest() + "  CONTROL\n" + digest + "  uboot.bin\n").encode()}
@@ -274,10 +216,10 @@ def boot(base, **kwargs):
 
 
 def nand_seed():
-    return b"A" * 0x20000 + b"B" * 0x160000 + b"E" * 0x20000 + b"T" * 0x60000
-
-
-def nand_seed_f7005():
     """First erase block is the fingerprint window and must hash to the test
     base (sha256 of b"B"*0x20000, see tools/build.py --test-*)."""
     return b"B" * 0x20000 + b"E" * 0x1e0000
+
+
+def nand_seed_f7005():
+    return nand_seed()

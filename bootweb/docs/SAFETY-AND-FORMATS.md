@@ -6,35 +6,31 @@
 
 | 区域 | 偏移区间 | 大小 | bootweb 策略 |
 | --- | --- | --- | --- |
-| 前级 BTL | `0x00000000–0x00020000` | 128 KiB | 永远不写 |
-| U-Boot 主程序窗口 | `0x00020000–0x00180000` | 1408 KiB | 仅 U-Boot 包；另需 BTL 与串口救援门槛 |
-| 环境变量 | `0x00180000–0x001A0000` | 128 KiB | 永远不写 |
-| boot 尾部 | `0x001A0000–0x00200000` | 384 KiB | 永远不写，包括空白字节 |
-| kernel / mtd2 | `0x00200000–0x00A00000` | 8 MiB | 系统包最后写 |
-| dtb / mtd3 | `0x00A00000–0x00B00000` | 1 MiB | 系统包第二个写 |
-| parameter tags / mtd4 | `0x00B00000–0x00F00000` | 4 MiB | 整区永远不写 |
-| root / mtd5 | `0x00F00000–0x0FF00000` | 240 MiB | 系统包首先写 |
-| scratch / mtd6 | `0x0FF00000–0x10000000` | 1 MiB | 当前保留，不单独写 |
+| u-boot（含 `0x280000` env） | `0x00000000–0x00300000` | 3 MiB | 永远不写；env 只读解析 |
+| others（尾部 `0x4C0000` 放 bootweb） | `0x00300000–0x00500000` | 2 MiB | 永远不写 |
+| parameter tags | `0x00500000–0x00700000` | 2 MiB | 整区永远不写 |
+| kernel | `0x00700000–0x01700000` | 16 MiB | 系统包最后写 |
+| ubi / root | `0x01700000–0x10000000` | 233 MiB | 系统包首先写 |
 
-原生实测成功后才允许移除 scratch 并将 root 扩至 241 MiB；此时 root 终点为 `0x10000000`。后备路线达标后才允许 root 改为 237 MiB，并将 `[0x0FC00000,0x10000000)` 作为 4 MiB recovery。两种未来布局相互排斥，均必须保持 root 的 `mtd5` 别名与 `/dev/mtdblock5`。
-
-后备完整镜像（包括 FIT 封装与 DTB）必须不超过 `0x3C0000`，即 3.75 MiB，另留两个擦除块。`check_recovery_size.py` 只检查体积，不验证它是否真能启动，更不会划分分区。
+本表没有 factory/recovery 分区：`struct bw_layout_info` 的 factory 字段为 0，页面隐藏对应表单；`check_recovery_size.py` 仅保留为历史离线工具。所有写操作必须先通过 `is_bad` 预检，且写窗口不得低于 `0x700000`。
 
 ## 系统更新包
 
-使用现有 `immortalwrt-sk-d840n-sysupgrade.bin` 格式，接受普通 USTAR/GNU regular tar 成员，不接受压缩 tar、PAX、扩展名称、链接和特殊文件。
+使用标准 sysupgrade tar 格式，接受普通 USTAR/GNU regular tar 成员，不接受压缩 tar、PAX、扩展名称、链接和特殊文件。
 
-目录前缀固定为 `sysupgrade-skyworth_sk-d840n/`，包含 `CONTROL`、`kernel`、`dtb`、`root` 四个非空文件；允许一个对应目录成员。`CONTROL` 内容固定为 `BOARD=skyworth_sk-d840n` 加 LF。未知成员、重复成员、路径穿越、非零填充、拼接 archive、截断和无完整终结块均拒绝。
+目录前缀固定为 `sysupgrade-zte_f7005mv3/`，包含 `CONTROL`、`kernel`、`dtb`、`rootfs.ubi`（也接受官方 `root` 成员）四个非空文件；允许一个对应目录成员。`CONTROL` 内容固定为 `BOARD=zte_f7005mv3` 加 LF。未知成员、重复成员、路径穿越、非零填充、拼接 archive、截断和无完整终结块均拒绝。
 
 检查 fwtool 元数据及其 CRC；要求板型、target、兼容版本匹配。可识别 fwtool signature chunk 的 CRC，但**没有签名真实性验证**，SHA256/CRC 不等于来源可信。只应使用用户信任的镜像。
 
-kernel 必须是 ARM64/Linux/gzip uImage，load/entry 为 `0x80200000`，长度不超过 8 MiB，校验头 CRC、数据 CRC、声明长度及 gzip 头。也接受 FIT（`.itb`）：按 FDT magic 分流，仅校验容器结构（`/images` 下带内联 `data` 的镜像、`/configurations` 指向它的 `kernel` 引用），**不校验 hash/签名**。当前没有实现 gzip 解压后的内核语义验证。
+kernel 必须是 ARM64/Linux/gzip uImage，load/entry 为 `0x80200000`，长度不超过 16 MiB，校验头 CRC、数据 CRC、声明长度及 gzip 头。也接受 FIT（`.itb`）：按 FDT magic 分流，仅校验容器结构（`/images` 下带内联 `data` 的镜像、`/configurations` 指向它的 `kernel` 引用），**不校验 hash/签名**。当前没有实现 gzip 解压后的内核语义验证。
 
-DTB 检查根板型、唯一 fixed-partitions 表、全部分区偏移和长度、boot/tags 只读属性、mtd 别名、root 编号与当前选择的布局。分区表及祖先节点不能禁用；`/chosen/bootargs` 必须保留 JFFS2 `/dev/mtdblock5`，拒绝重复 root 和 `mtdparts=`/`ubi.mtd=` 覆盖。root 检查 JFFS2 首节点头与 Linux CRC，不声称进行了完整文件系统一致性检查。
+DTB 检查根板型 `zte,f7005mv3`、唯一 fixed-partitions 表、五个分区（u-boot / others / parameter tags / kernel / ubi）的偏移和长度、保护分区 `read-only` 属性；可选的 `whole flash` 视图会被忽略。分区表及祖先节点不能禁用；F7005 不允许任何 `mtdN` 别名，也不允许 `/chosen/bootargs`（命令行由 U-Boot env 提供）。`rootfs.ubi` 必须是 PEB 对齐的 `UBI#` 容器，或裸 squashfs（执行时流式生成 UBI）。不做完整文件系统一致性检查。
 
-所有成员 SHA256 和整包 SHA256 在 RAM 中计算。只能按固定顺序写入：F7005 为 `root → kernel`，D840N 为 `root → dtb → kernel`；浏览器和更新包不能指定偏移。
+所有成员 SHA256 和整包 SHA256 在 RAM 中计算。只能按固定顺序写入：`rootfs.ubi → kernel`；浏览器和更新包不能指定偏移。
 
-## U-Boot 候选包
+## U-Boot 候选包（历史格式，bootweb 已拒绝）
+
+以下格式仅保留给 `tools/package.py` 的离线检查；校验阶段直接返回 `U-Boot updates are not supported`，不会产生可刷写包。
 
 固定为普通 tar，恰好包含：
 

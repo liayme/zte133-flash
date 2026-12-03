@@ -7,7 +7,6 @@ import ctypes as C
 import hashlib
 import json
 from pathlib import Path
-import struct
 import sys
 import unittest
 
@@ -15,22 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from host.platform import ACCEPT, CLOSE, INIT, LISTEN, NOW, POLL, RECV, SEND, Platform
 from host.simulator import SparseNand
-from fixtures import (F7005_PREFIX, fdt_f7005, fdt_d840nubi, nand_seed, nand_seed_f7005,
-                      sys_parts_f7005, system)
+from fixtures import (F7005_PREFIX, nand_seed, sys_parts_f7005, system)
 
 
 class MemoryHTTP:
-    def __init__(self, lib, *, capabilities=0, layout="d840n-ubi"):
+    def __init__(self, lib, *, capabilities=0):
         self.lib = lib
-        self.layout = layout
-        f7005 = layout == "f7005"
-        self.nand = SparseNand(nand_seed_f7005() if f7005 else nand_seed(),
-                               capabilities=capabilities, progress=self.progress,
-                               layout="f7005" if f7005 else "d840n")
-        # D840N is identified by the installed DTB at 0x1300000. F7005 has no
-        # on-flash marker: the build fixes the layout, so the test presets it.
-        if not f7005:
-            self.nand.place(0x1300000, fdt_d840nubi())
+        self.nand = SparseNand(nand_seed(), capabilities=capabilities,
+                               progress=self.progress, layout="f7005")
         self.upload = C.create_string_buffer(2 * 1024**2)
         self.scratch = C.create_string_buffer(0x20000)
         self.token = "a" * 64
@@ -45,7 +36,7 @@ class MemoryHTTP:
                           INIT(self.reboot), INIT(self.stop))
         self.platform = Platform(self.nand.port, None, C.addressof(self.upload), len(self.upload),
                                  C.addressof(self.scratch), len(self.scratch), self.token.encode(),
-                                 1 if f7005 else 0, *self.callbacks)
+                                 0, *self.callbacks)
 
     def add(self, method, path, body=b"", *, declared=None, host="192.168.9.1", origin=None,
             token=None, disconnect_reply=False):
@@ -227,7 +218,7 @@ class NativeServiceTests(unittest.TestCase):
         # A complete system operation erases each good target block ONCE.
         erases = [off for op, off in transport.nand.events if op == "erase"]
         self.assertEqual(len(erases), len(set(erases)))
-        self.assertEqual(len(erases), (0xec00000 + 0x100000 + 0x1000000) // 0x20000)
+        self.assertEqual(len(erases), (0xe900000 + 0x1000000) // 0x20000)
 
     def test_reboot_is_accepted_only_with_write_attach_when_idle(self):
         transport = MemoryHTTP(self.lib, capabilities=0x07)
@@ -247,8 +238,8 @@ class NativeServiceTests(unittest.TestCase):
         self.assertEqual(transport.responses[1]["status"], 409)
         self.assertEqual(transport.reboots, 0)
 
-    def test_f7005_layout_is_detected_and_writes_the_new_targets(self):
-        transport = MemoryHTTP(self.lib, capabilities=0xff, layout="f7005")
+    def test_layout_targets_and_env_are_f7005(self):
+        transport = MemoryHTTP(self.lib, capabilities=0xff)
         data = system(sys_parts_f7005(), prefix=F7005_PREFIX)
         confirm = "1\n" + hashlib.sha256(data).hexdigest() + "\n"
         transport.add("GET", "/api/state")
@@ -267,8 +258,6 @@ class NativeServiceTests(unittest.TestCase):
 
         transport.on_progress, transport.on_close = progress, closed
         self.assertEqual(transport.run(), 0)
-        # Layout 1 is identified by its F7005 board/model pair; the service label
-        # string table is not part of this change.
         self.assertEqual(transport.responses[0]["body"]["board"], "zte_f7005mv3")
         self.assertEqual(transport.responses[0]["body"]["model"], "F7005MV3")
         env = transport.responses[0]["body"]["env"]
@@ -281,18 +270,19 @@ class NativeServiceTests(unittest.TestCase):
         self.assertNotIn(0x4C0000, erases)
         self.assertIn(0x1700000, erases)
         self.assertEqual(transport.nand.read(0x1700000, 4), b"UBI#")
-        self.assertEqual(transport.nand.read(0, 0x200000), nand_seed_f7005())
+        self.assertEqual(transport.nand.read(0, 0x200000), nand_seed())
 
-    def test_missing_scratch_or_unknown_installed_base_never_listens(self):
+    def test_missing_scratch_never_listens_and_unknown_base_only_warns(self):
         transport = MemoryHTTP(self.lib)
         transport.add("GET", "/api/state")
         transport.platform.scratch = None
         self.assertEqual(transport.run(), -1)
         self.assertEqual(transport.responses, [])
         transport.platform.scratch = C.addressof(transport.scratch)
-        transport.nand.blocks[0x20000][0] ^= 1
-        self.assertEqual(transport.run(), -1)
-        self.assertEqual(transport.responses, [])
+        # F7005 keeps serving on an unknown fingerprint; the page warns instead.
+        transport.nand.blocks[0][0] ^= 1
+        self.assertEqual(transport.run(), 0)
+        self.assertFalse(transport.responses[0]["body"]["fingerprint_known"])
         self.assertEqual(transport.nand.events, [])
 
 

@@ -130,7 +130,7 @@ def main():
     args = parser.parse_args()
     if args.output and args.output.exists():
         parser.error("report exists; choose a new output path")
-    report = {"schema": "sk-d840n-bootweb-offline-v1", "utc": datetime.now(timezone.utc).isoformat(),
+    report = {"schema": "f7005-bootweb-offline-v1", "utc": datetime.now(timezone.utc).isoformat(),
               "scope": "OFFLINE DEVELOPMENT ONLY", "offline_pass": False,
               "flashable_release": False, "native_write_enabled": False,
               "hardware_acceptance": {name: False for name in

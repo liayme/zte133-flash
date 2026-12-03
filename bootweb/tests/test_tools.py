@@ -13,7 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from host.core import Core, ValidationError
 from host.image import analyze, regions
-from fixtures import nand_seed
+
+
+def d840n_seed():
+    """Boot dump shape the offline D840N analyser understands."""
+    return b"A" * 0x20000 + b"B" * 0x160000 + b"E" * 0x20000 + b"T" * 0x60000
 
 
 def module(name):
@@ -27,19 +31,20 @@ def module(name):
 class ToolTests(unittest.TestCase):
     def test_package_generator_rejects_uboot_updates(self):
         generator = module("package")
-        core, seed = Core(testing=True), nand_seed()
+        core, seed = Core(testing=True), d840n_seed()
+        fake = hashlib.sha256(b"B" * 0x160000).hexdigest()
         candidate = seed[:0x20000] + b"C" * 0x160000 + seed[0x180000:]
         # Protected bytes around the U-Boot window are still checked first.
         for at, name in ((0, "stage1"), (0x180000, "environment"), (0x1a0000, "tail")):
             changed = bytearray(candidate)
             changed[at] ^= 1
             with self.assertRaisesRegex(ValidationError, name):
-                generator.make_uboot(seed, bytes(changed), core=core)
+                generator.make_uboot(seed, bytes(changed), core=core, base=fake)
         # The archive it would produce is a U-Boot package, now rejected outright.
         with self.assertRaisesRegex(ValidationError, "U-Boot updates are not supported"):
-            generator.make_uboot(seed, candidate, core=core)
+            generator.make_uboot(seed, candidate, core=core, base=fake)
         with self.assertRaisesRegex(ValidationError, "adapted community"):
-            generator.make_uboot(candidate, candidate, core=core)
+            generator.make_uboot(candidate, candidate, core=core, base=fake)
         # CLI/default path cannot smuggle a synthetic fingerprint into production.
         with self.assertRaisesRegex(ValidationError, "adapted community"):
             generator.make_uboot(seed, candidate)
@@ -51,7 +56,7 @@ class ToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="bootweb-cli-") as directory:
             directory = Path(directory)
             seed, output = directory / "boot.bin", directory / "candidate.tar"
-            seed.write_bytes(nand_seed())
+            seed.write_bytes(d840n_seed())
             output.write_bytes(b"KEEP-ME")
             process = subprocess.run([sys.executable, str(ROOT / "tools/package.py"), "make-uboot",
                                       "--current-boot", str(seed), "--candidate-boot", str(seed),
@@ -83,7 +88,7 @@ class ToolTests(unittest.TestCase):
         profile = json.loads((ROOT / "profiles/svn308776.json").read_text(encoding="utf-8"))
         profile["stage2_sha256"] = hashlib.sha256(b"B" * 0x160000).hexdigest()
         profile["native_write_enabled"] = profile["runtime_verified"] = True
-        result = analyze(nand_seed(), profile)
+        result = analyze(d840n_seed(), profile)
         self.assertTrue(result["recognized_code"])
         self.assertFalse(result["native_write_enabled"])
         self.assertFalse(result["runtime_verified"])

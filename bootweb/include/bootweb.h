@@ -10,27 +10,18 @@
 #define BW_API __attribute__((visibility("default")))
 #endif
 
-#define BW_BOARD "skyworth_sk-d840n"
+/* Only F7005MV3 is built today. New models must add a layout id, a table
+ * entry in layout.c, an FDT validator and their own adapter constants; nothing
+ * below assumes the F7005 offsets outside the layout table. */
+#define BW_BOARD_F7005 "zte_f7005mv3"
 /* Displayed on the recovery page and /api/state; bump for every test build. */
 #define BW_VERSION "2026.12.01"
-/* F7005MV3: no vendor stage2 window (secure boot owns 0x0..0x280000), UBI root
- * and a completely different partition table (layout 1). Kept as separate
- * constants so the D840N builds cannot drift. */
-#define BW_BOARD_F7005 "zte_f7005mv3"
 #define BW_FDT_F7005 "zte,f7005mv3"
-/* The installed-stage2 fingerprint has no default: it must be supplied by the
- * build (BW_INSTALLED_BASE for device/RAM builds, BW_TEST_BASE for tests).
- * Host tools take it from the selected layout's table entry instead. */
-#ifndef BW_TEST_BASE
-#ifdef BW_INSTALLED_BASE
-#define BW_BASE BW_INSTALLED_BASE
-#endif
-#else
-#define BW_BASE BW_TEST_BASE
-#endif
+/* Test builds define BW_TEST_BASE so bw_test_build() refuses to load them as
+ * production; the value itself is unused. */
 /* F7005 fingerprint window is the read-only first erase block (0x0..0x20000).
- * Empty by default: an unmeasured build fails closed for layout 1 instead of
- * accepting any board. Supply -DBW_BASE_F7005="..." from tools/build.py. */
+ * Empty by default: an unmeasured build fails closed instead of accepting any
+ * board. Supply -DBW_BASE_F7005="..." from tools/build.py. */
 #ifndef BW_BASE_F7005
 #ifdef BW_TEST_BASE_F7005
 #define BW_BASE_F7005 BW_TEST_BASE_F7005
@@ -47,49 +38,16 @@
 #define BW_ERASE_SIZE 0x20000u
 #define BW_PAGE_SIZE 0x800u
 #define BW_MAX_UPLOAD 0x0fa10000u
-#define BW_STAGE2_START 0x20000u
-#define BW_STAGE2_END 0x180000u
-#define BW_STAGE2_SIZE (BW_STAGE2_END - BW_STAGE2_START)
 #define BW_ERROR_SIZE 192u
 
-/* d840n-ubi: D840N after the 2026-11-17 rebuild (docs/
- * PARTITION-UBI-D840N-20261117.md §2). bootweb moved out of the boot tail
- * block into a standalone 1 MiB partition @0x200000; kernel grew to 16 MiB
- * @0x300000; the vendor "parameter tags" and sealed "factory" slots are gone;
- * the data area is one 236 MiB UBI container @0x1400000 (squashfs "rootfs"
- * static volume + ubifs "rootfs_data"). The boot partition is read-only after
- * migration, so the fingerprint window stays stage2 and the write floor rises
- * to the kernel partition. */
-#define BW_UBI_D840N_OFFSET 0x1400000u
-#define BW_UBI_D840N_CAPACITY 0xec00000u
-#define BW_KERNEL_D840N_OFFSET 0x300000u
-#define BW_KERNEL_D840N_CAPACITY 0x1000000u
-#define BW_DTB_D840N_OFFSET 0x1300000u
-/* V13 layer2 fingerprint (2026-11-18): stage2 window 0x20000..0x180000 of the
- * V13 boot image (block 4 default env reads bootweb from its own partition).
- * The only D840N table verifies against this value. */
-#ifndef BW_BASE_V13
-#ifdef BW_TEST_BASE_V13
-#define BW_BASE_V13 BW_TEST_BASE_V13
-#else
-#define BW_BASE_V13 "0909b96af91909eda0b005cc7bf89712bb60ff9dc38ecb1b0af9b9d801ed6ab7"
-#endif
-#endif
-/* Only two tables are supported. Counts below are DT nodes, not just writable
- * partitions: D840N has 5 usable partitions plus a read-only u-boot-env node
- * overlapping boot (6 nodes); F7005 has 7 usable partitions (u-boot,
- * u-boot-env, others, parameter tags, bootweb, kernel, ubi) plus the
- * "whole flash" aggregate node (8 nodes). Older D840N generations are intentionally
- * not recognised; such a unit must be re-flashed with the current table first. */
-enum bw_layout { BW_LAYOUT_D840N = 0, BW_LAYOUT_F7005 = 1,
-                 BW_LAYOUT_COUNT = 2 };
-/* Per-layout platform constants. D840N V13 is boot/bootweb/kernel/dtb/ubi with
- * the boot partition read-only, so the fingerprint window is stage2 (V13
- * content) and nothing below the kernel partition may be written. F7005MV3 is
- * u-boot/env/others/bootweb/kernel/ubi where U-Boot and the vendor stage2
- * window no longer exist under our feet, so the installed-code fingerprint is
- * the first read-only erase block and the partition DTB lives at
- * kernel+0xF00000. */
+/* Only one table is supported today. Counts below are DT nodes, not just
+ * writable partitions: F7005 has 5 usable partitions (u-boot, others,
+ * parameter tags, kernel, ubi) plus the optional "whole flash" aggregate node.
+ * New models append an enum value and a matching table entry. */
+enum bw_layout { BW_LAYOUT_F7005 = 0, BW_LAYOUT_COUNT = 1 };
+/* Per-layout platform constants. F7005MV3 is u-boot/env/others/bootweb/kernel/
+ * ubi where the installed-code fingerprint is the first read-only erase block
+ * and the partition DTB is validated from the package, not read from flash. */
 struct bw_layout_info {
     uint32_t layout;
     uint32_t base_offset, base_size; /* installed-code fingerprint window */
@@ -137,12 +95,9 @@ enum bw_caps {
     BW_CAP_SERIAL_RESCUE = 1u << 3,
     BW_CAP_BOOT_CONTAINER = 1u << 4,
     BW_CAP_NATIVE_LAYOUT = 1u << 5,
-    /* D5: this phase installs kernel+dtb only. Root stays closed even when the
-     * write build opens the RAM/ECC/backup gates. */
-    BW_CAP_ROOT_WRITE = 1u << 7,
-    /* Rewrite the 128 KiB U-Boot env at 0x180000 when its CRC/envver is broken.
-     * Kept separate from bw_execute: that path audits 0x180000 as immutable. */
-    BW_CAP_ENV_REPAIR = 1u << 8
+    /* Write build: install kernel + root. Everything below the kernel (u-boot,
+     * others/bootweb, parameter tags) stays read-only. */
+    BW_CAP_ROOT_WRITE = 1u << 7
 };
 #define BW_REQUIRED (BW_CAP_RAM_NETWORK | BW_CAP_ECC_BADBLOCK | BW_CAP_RAM_BACKUP)
 struct bw_port {
@@ -175,27 +130,21 @@ BW_API int bw_execute(const void *, size_t, const char *base_hash, uint32_t layo
                       void *ubi_work, size_t ubi_work_bytes,
                       char error[BW_ERROR_SIZE]);
 
-/* U-Boot env block at 0x180000 (128 KiB). Check is read-only; repair rewrites
- * the whole block from the built-in template, keeping a valid per-unit MAC or
- * minting one under f4:a2 from the device token. The F7005 keeps its env at
- * 0x280000 and has no envver marker, so it uses bw_env_check_at() with
- * require_envver=0 and is never repaired. */
+/* F7005 env block at 0x280000 (128 KiB): standard little-endian CRC over
+ * bytes[4..], no envver marker. The check is read-only; the env is never
+ * rewritten here. New models must supply their own offset and marker policy. */
 #define BW_ENV_F7005_OFFSET 0x280000u
 struct bw_env_status {
     uint32_t crc_ok, version_ok, needs_repair;
     uint32_t crc_stored, crc_calc;
     char ethaddr[18];
 };
+/* bw_env_check() checks BW_ENV_F7005_OFFSET without requiring envver. */
 BW_API int bw_env_check(const struct bw_port *, void *scratch, size_t scratch_bytes,
                         struct bw_env_status *, char error[BW_ERROR_SIZE]);
 BW_API int bw_env_check_at(const struct bw_port *, uint32_t offset, void *scratch,
                            size_t scratch_bytes, struct bw_env_status *,
                            int require_envver, char error[BW_ERROR_SIZE]);
-/* 1 when the block is unreadable/broken, or the MAC is still the factory
- * sentinel: the boot entry gate then starts the service without a button. */
-BW_API int bw_env_needs_service(const struct bw_port *, void *scratch, size_t scratch_bytes);
-BW_API int bw_env_repair(const struct bw_port *, const char *token, void *scratch,
-                         size_t scratch_bytes, char error[BW_ERROR_SIZE]);
 
 /* One upload and task per bootweb instance; the caller serializes HTTP events.
  * The frozen upload buffer remains owned by the task through success/failure.

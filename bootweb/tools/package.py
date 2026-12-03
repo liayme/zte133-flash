@@ -12,14 +12,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from host.core import Core, LAYOUTS, ValidationError, read_package
 from host.image import regions
 
+# Historical D840N layer2 stage2 fingerprint (0x20000..0x180000). This offline
+# generator only inspects boot dumps; bootweb no longer accepts its output.
+D840N_STAGE2 = "0909b96af91909eda0b005cc7bf89712bb60ff9dc38ecb1b0af9b9d801ed6ab7"
 
-def make_uboot(current, candidate, *, core=None):
-    # Programmatic tests may inject the separately marked synthetic core.
-    # The CLI ALWAYS uses Core() and exposes no test-base override.
+
+def make_uboot(current, candidate, *, core=None, base=None):
+    # Programmatic tests may inject the separately marked synthetic core and a
+    # synthetic base; the CLI always uses the measured D840N fingerprint.
     core = core or Core()
-    base = core.bases["d840n-ubi"]
-    if not base:
-        raise ValidationError("layout has no configured base fingerprint")
+    base = base or D840N_STAGE2
     old, new = regions(current), regions(candidate)
     if hashlib.sha256(old["stage2"]).hexdigest() != base:
         raise ValidationError("current boot dump is not the adapted community code base")

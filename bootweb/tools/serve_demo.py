@@ -25,7 +25,7 @@ class Demo(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, port=8088, *, boot=None, layout="d840n-ubi", core=None):
+    def __init__(self, port=8088, *, boot=None, layout="f7005", core=None):
         self.core, self.task = core or Core(), Task()
         self.layout = layout
         self.base = self.core.bases[layout]
@@ -39,8 +39,8 @@ class Demo(socketserver.ThreadingTCPServer):
         self.phase, self.done, self.total = "idle", 0, 0
         self.nand = None
         if boot is not None:
-            if len(boot) != 0x200000 or hashlib.sha256(boot[0x20000:0x180000]).hexdigest() != self.base:
-                raise ValidationError("simulation seed is not the known community boot base")
+            if len(boot) != 0x200000 or hashlib.sha256(boot[0:0x20000]).hexdigest() != self.base:
+                raise ValidationError("simulation seed is not the known F7005 boot base")
             self.nand = SparseNand(boot, progress=self.progress)
         self.initialize()
         super().__init__(("127.0.0.1", port), Handler)
@@ -74,7 +74,7 @@ class Demo(socketserver.ThreadingTCPServer):
     def state(self):
         with self.lock:
             state = STATES[self.task.state]
-            return {"board": "skyworth_sk-d840n", "base": self.base, "layout": self.layout,
+            return {"board": "zte_f7005mv3", "base": self.base, "layout": self.layout,
                     "mode": "电脑内存模拟" if self.nand else "电脑校验预览（写入锁定）",
                     "notice": "仅本机演示：不会连接设备，不会读写真实 Flash；未完成实机验收。",
                     "token": self.token, "state": state, "id": str(self.task.id),
@@ -203,7 +203,7 @@ class Handler(socketserver.StreamRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8088)
-    parser.add_argument("--layout", choices=LAYOUTS, default="d840n-ubi")
+    parser.add_argument("--layout", choices=LAYOUTS, default="f7005")
     parser.add_argument("--simulate-writes", action="store_true")
     parser.add_argument("--base-boot", type=Path)
     args = parser.parse_args()
