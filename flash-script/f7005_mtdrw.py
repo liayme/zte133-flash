@@ -29,6 +29,7 @@ MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
 """
 
 import argparse
+import functools
 import getpass
 import hashlib
 import os
@@ -37,7 +38,9 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DEV = "192.168.1.1"
@@ -58,17 +61,25 @@ def ensure_env_file():
             f"F7005_HOST={DEV}\n"
             "F7005_SSH_PORT=22\n"
             "F7005_SSH_USER=root\n"
-            "F7005_SSH_PASS=\n")
+            "F7005_SSH_PASS=\n", encoding="utf-8")
         os.chmod(ENV_FILE, 0o600)
     except OSError:
         pass
+
+
+def _read_env_text():
+    try:
+        return ENV_FILE.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # 兼容旧版在中文 Windows 上按 cp936 写出的 .env
+        return ENV_FILE.read_text(encoding="gbk")
 
 
 def load_env_file():
     """读取 flash-script/.env；真实环境变量优先。"""
     if not ENV_FILE.exists():
         return
-    for line in ENV_FILE.read_text().splitlines():
+    for line in _read_env_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -80,7 +91,7 @@ def load_env_file():
 
 def save_env(key, value):
     """把密码等配置写回 .env，权限 0600；文件已被 gitignore。"""
-    lines = ENV_FILE.read_text().splitlines() if ENV_FILE.exists() else []
+    lines = _read_env_text().splitlines() if ENV_FILE.exists() else []
     out, found = [], False
     for line in lines:
         if line.strip().startswith(key + "="):
@@ -90,7 +101,7 @@ def save_env(key, value):
             out.append(line)
     if not found:
         out.append(f"{key}={value}")
-    ENV_FILE.write_text("\n".join(out) + "\n")
+    ENV_FILE.write_text("\n".join(out) + "\n", encoding="utf-8")
     os.chmod(ENV_FILE, 0o600)
 
 
@@ -276,6 +287,7 @@ class Ssh:
     def run(self, cmd, timeout=60):
         try:
             p = subprocess.run(self._argv(cmd), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
                                timeout=timeout, env=self.env)
         except FileNotFoundError:
             return "__NO_SSH_CLIENT__"
@@ -453,21 +465,26 @@ def ensure_mtdrw(t, ip=None, port=None):
     print("[ok] mtdrw 就绪")
 
 
+def _serve_dir(directory):
+    """为一次上传启动临时 HTTP 服务，直接服务文件所在目录。"""
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    handler = functools.partial(Quiet, directory=str(directory))
+    srv = ThreadingHTTPServer(("0.0.0.0", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, srv.server_address[1]
+
+
 def upload(t, ip, port, local, remote):
     """单次 wget 上传；实测 39MiB 约 8 秒。"""
-    local = Path(local)
+    local = Path(local).resolve()
     size = local.stat().st_size
     if not size:
         raise RuntimeError(f"空文件: {local}")
-    STAGE.mkdir(parents=True, exist_ok=True)
-    link = STAGE / local.name
-    created = False
+    srv, port = _serve_dir(local.parent)
     try:
-        if local.resolve().parent != STAGE.resolve():
-            if link.exists() or link.is_symlink():
-                link.unlink()
-            os.symlink(local.resolve(), link)
-            created = True
         print(f"[upload] {local.name}  {size / 1048576:.2f} MiB ...")
         url = f"http://{ip}:{port}/{local.name}"
         # 老 busybox 的 `command -v` 可能不可用，直接试 wget，再回退 uclient-fetch
@@ -504,13 +521,13 @@ def upload(t, ip, port, local, remote):
                 time.sleep(0.5)
         t.run("rm -f /tmp/up.rc", 30)
         if rc != 0:
-            raise RuntimeError(f"wget 失败 rc={rc}")
+            raise RuntimeError(f"wget 失败 rc={rc}（{url}）")
         got = t.run(f"sha256sum {remote}", 120)
         if sha256(local) not in got:
             raise RuntimeError("上传 sha256 不一致")
     finally:
-        if created:
-            link.unlink(missing_ok=True)
+        srv.shutdown()
+        srv.server_close()
     print(f"[ok] 已上传 {local} -> {remote} ({size} B)")
 
 

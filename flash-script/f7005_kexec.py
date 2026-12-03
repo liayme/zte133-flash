@@ -9,8 +9,9 @@ initramfs 中可写，然后由 initramfs 写 env 和 bootweb，最后重启回�
 注意：Image-diag 只用于 5 分区安装，绝对不能作为日常固件发布。
 """
 
+import os
 import shutil
-import subprocess
+import time
 from pathlib import Path
 
 from f7005_env import (
@@ -38,6 +39,58 @@ def _patch_env(pairs, endian):
     return build_env(pairs, endian)
 
 
+_EXEC_NAMES = ("init", "mtdrw")
+
+
+def _newc_entry(name, mode, data, ino, mtime):
+    """生成一条 SVR4 newc cpio 记录（不依赖系统 cpio）。"""
+    name_b = name.encode() + b"\0"
+    nlink = 2 if mode & 0o040000 else 1
+    header = "".join((
+        "070701",
+        f"{ino:08x}", f"{mode:08x}",
+        "00000000", "00000000", f"{nlink:08x}", f"{int(mtime):08x}",
+        f"{len(data):08x}",
+        "00000000", "00000000", "00000000", "00000000",
+        f"{len(name_b):08x}", "00000000",
+    )).encode()
+    entry = header + name_b
+    entry += b"\0" * ((4 - len(entry) % 4) % 4)
+    entry += data
+    entry += b"\0" * ((4 - len(entry) % 4) % 4)
+    return entry
+
+
+def _write_newc(root, out_path):
+    """把目录树打成 initramfs 可用的 newc cpio。"""
+    ino = 0
+    with open(out_path, "wb") as f:
+        def emit(name, path):
+            nonlocal ino
+            st = path.stat()
+            if path.is_dir():
+                mode, data = 0o040755, b""
+            else:
+                executable = bool(st.st_mode & 0o111) or path.name in _EXEC_NAMES
+                mode = 0o100755 if executable else 0o100644
+                data = path.read_bytes()
+            f.write(_newc_entry(name, mode, data, ino, st.st_mtime))
+            ino += 1
+
+        emit(".", root)
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            filenames.sort()
+            base = Path(dirpath)
+            rel = base.relative_to(root)
+            prefix = "" if str(rel) == "." else rel.as_posix() + "/"
+            for d in dirnames:
+                emit(prefix + d, base / d)
+            for name in filenames:
+                emit(prefix + name, base / name)
+        f.write(_newc_entry("TRAILER!!!", 0, b"", 0, 0))
+
+
 def _build_initramfs(env_blob, bootweb_img, out):
     """把 env/bootweb 放进 5 分区 writer 模板，生成未压缩 cpio。"""
     root = WORK / "kexec-root"
@@ -49,16 +102,7 @@ def _build_initramfs(env_blob, bootweb_img, out):
     (root / "do-env-test").unlink(missing_ok=True)
 
     STAGE.mkdir(parents=True, exist_ok=True)
-    with open(out, "wb") as f:
-        find = subprocess.Popen(
-            ["find", ".", "-print0"], cwd=root, stdout=subprocess.PIPE)
-        cpio = subprocess.Popen(
-            ["cpio", "--null", "-o", "-H", "newc"], cwd=root,
-            stdin=find.stdout, stdout=f)
-        find.stdout.close()
-        cpio.communicate()
-    if cpio.returncode:
-        raise RuntimeError("生成 initramfs 失败")
+    _write_newc(root, out)
     return out
 
 
@@ -69,7 +113,7 @@ def install_5p(d, bootweb_img):
             raise RuntimeError(f"缺少 kexec 安装文件: {p}")
 
     blob, pairs, endian = read_env_block(d.t)
-    bak = BACK / f"env.orig.{__import__('time').strftime('%Y%m%d-%H%M%S')}.bin"
+    bak = BACK / f"env.orig.{time.strftime('%Y%m%d-%H%M%S')}.bin"
     bak.parent.mkdir(parents=True, exist_ok=True)
     bak.write_bytes(blob)
     print(f"env 已备份: {bak}")

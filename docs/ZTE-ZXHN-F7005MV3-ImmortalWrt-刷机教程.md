@@ -38,7 +38,6 @@
 
 1. **严禁连接 TTL 的 VCC 供电针脚**：USB-TTL 模块只需连接 TX、RX、GND 三根线，主板由原装电源适配器供电。误接 3.3V/5V VCC 极易烧毁串口芯片或主板。
 2. **严禁擦写前三个原厂只读分区**：`u-boot (0x00000000)` 含 133s 加密启动链与 U-Boot 环境变量；`others (0x00300000)` 含 U-Boot 启动元数据；`parameter tags (0x00500000)` 含本机唯一出厂 MAC/SN/LOID 及光模块校准表 `bob_GN28L96_gpon.bin`。这三个分区在系统中已标为只读，切勿强行解锁擦写。
-   - 唯一例外是 `flash-script/f7005_menu.py` 的 bootstrap：它只按固定偏移写 env 块（`0x280000`，128 KiB）和 others 尾部 bootweb 区（`0x4C0000`，256 KiB），不擦整分区；5 分区旧固件通过 kexec 临时诊断内核完成同样两段写入，写完立即重启回原系统。
 3. **先备份原厂分区，了解回退边界**：本教程会合并回收原厂 wlan / usercfg / middle / kernel1 / kernel2 分区以换取 249 MiB 超大空间。刷入后无法直接用 `zxboot` 切回原厂系统；若以后需要还原原厂，需通过原厂完整分区备份刷回并恢复 `bootcmd=zxboot`。
 4. **旧版 8M+145M ImmortalWrt 升级注意**：若您此前已刷入旧分区版（0x06700000），严禁在旧系统内直接执行 `sysupgrade`！必须先按本教程更新 U-Boot 环境变量并 TFTP 引导新版 `initramfs.itb` 完成一次性分区切换。
 
@@ -247,7 +246,7 @@ zte-ponctl status
 
 ### ▎ A.1 前提
 
-- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；当前镜像 136,384 B（`0x214c0`），整文件 CRC32 `0x72ebdb2a`，写入后回读一致；
+- bootweb 写入 others 尾部 `0x4C0000`，长度 `0x40000`；新布局实测镜像 135,144 B（`0x20fe8`），整文件 CRC32 `0x80582DDC`，写入后回读一致；
 - 电脑与设备同网段，能访问 bootweb 的 `192.168.9.1`，电脑建议设 `192.168.9.2/24`；
 - 可直接使用标准 `sysupgrade.bin`（root 为裸 squashfs），也可使用预构建 `bootweb.bin`（root 为整块 `rootfs.ubi`）。
 
@@ -282,8 +281,6 @@ root 为裸 squashfs 时，bootweb 现场按 libubigen 格式生成 UBI：PEB 13
 3. 校验通过状态为 `ready`，返回 `id`、`sha256` 和写入计划；
 4. `POST /api/confirm`，body 为 `<id>\n<sha256>\n`；
 5. 轮询 `/api/state` 到 `success`，再 `POST /api/reboot`。
-
-以上步骤都在 bootweb 网页里完成，不需要主机侧脚本。
 
 F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dtb → kernel）；root 会擦除整个 233 MiB UBI 区。
 

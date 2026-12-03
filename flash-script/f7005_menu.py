@@ -12,7 +12,12 @@
   http://192.168.9.1 上传刷机包即可。
 
 写 NAND / 写 env 前必须输入 YES，失败只能 TTL 救砖。
+
+运行环境：Python 3.8+（全平台）；主机侧 cpio 打包已内置，
+5 分区 kexec 路径只需设备端可执行 ARM64 kexec，Windows 同样可用。
 """
+
+from __future__ import annotations
 
 import hashlib
 import os
@@ -58,6 +63,7 @@ class State:
     whole_writable: bool = False
     bootweb_same: bool = False
     bootweb_img: Path | None = None
+    bootweb_sig: tuple | None = None
     kexec: bool = False
 
 
@@ -135,6 +141,8 @@ def step1():
     else:
         print("bootweb  未找到")
     S.bootweb_img = img if img and img.is_file() else None
+    S.bootweb_sig = ((img.stat().st_size, img.stat().st_mtime_ns)
+                     if S.bootweb_img else None)
 
     d = Dev()
     try:
@@ -258,7 +266,9 @@ def step3():
     p = S.bootweb_img or ask_path("bootweb 镜像（uImage）", None)
     if not p:
         return
-    if S.bootweb_same and p == S.bootweb_img and S.kind != "openwrt5":
+    sig = (p.stat().st_size, p.stat().st_mtime_ns)
+    same_file = p == S.bootweb_img and sig == S.bootweb_sig
+    if S.bootweb_same and same_file and S.kind != "openwrt5":
         print("bootweb 区已是当前镜像，跳过写入。")
         S.bootweb = True
         return
@@ -375,7 +385,7 @@ def step5():
   2. 设备重启、当lan灯闪烁时，立即按住 Reset 3-4 秒，此时lan灯常亮；
   3. 把电脑设为 192.168.9.2/24；
   4. 浏览器打开 http://192.168.9.1。
-  A、接下来回车就会重启，请记住上面步骤！
+  A、接下来准备重启系统，请记住上面步骤！
 """)
     d = Dev()
     try:
@@ -458,6 +468,8 @@ def menu():
             except KeyboardInterrupt:
                 print("\n已取消。")
             except Exception as e:
+                if os.environ.get("F7005_DEBUG"):
+                    raise
                 print(f"!! 出错: {e}")
 
 
