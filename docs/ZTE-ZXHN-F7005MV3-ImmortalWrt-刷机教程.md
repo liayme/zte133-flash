@@ -4,11 +4,13 @@
 
 | STEP 1 | STEP 2 | STEP 3 | STEP 4 |
 | --- | --- | --- | --- |
-| **接 TTL 进 U-Boot**<br>3.3V 115200 8N1<br>上电连按中断启动 | **改 U-Boot 环境变量**<br>更新 `mtdparts` / `bootcmd`<br>并 `saveenv` 保存 | **TFTP 跑内存固件**<br>`tftpboot` + `bootm`<br>进入 initramfs 校验 | **格 UBI 刷正式包**<br>`ubiformat` mtd5<br>`sysupgrade -n` 重启 |
+| **接 TTL 进 U-Boot**<br>3.3V 115200 8N1<br>上电连按中断启动 | **改 U-Boot 环境变量**<br>更新 `mtdparts` / `bootcmd`<br>并 `saveenv` 保存 | **TFTP 跑内存固件**<br>`tftpboot` + `bootm`<br>进入 initramfs 校验 | **格 UBI 刷正式包**<br>`ubiformat` mtd4<br>`sysupgrade -n` 重启 |
 
 ---
 
 > **【推荐路径】** 本文是 TTL + initramfs 的兜底流程。已实机验证的 bootweb 网页刷机（无需 TTL，网页上传 `bootweb.bin`）见文末 **附录 A**；两种方式最终分区完全一致。
+
+> **2026-12-03 DTS 回退**：`zte133-openwrt` 已回退到 `2bd455ae2e`，F7005 DTS 只有 5 个实际分区，没有 `whole flash` 节点。按当前源码新编固件时，`/proc/mtd` 为 `mtd0=u-boot`、`mtd1=others`、`mtd2=parameter tags`、`mtd3=kernel`、`mtd4=ubi`。下文所有 `whole flash` 行和 mtd4/mtd5 编号属于旧 6 节点 DTB，已不再适用于当前源码；按本文操作时请使用下面已更新的 5 节点编号。
 
 ## 第一章 刷机前准备与安全须知
 
@@ -19,7 +21,7 @@
 | 适用设备 | 中国移动 ZTE ZXHN F7005MV3（HW V3.0，vid=5，SoC ZX279133 133s，512 MiB DDR3，SkyHigh 256 MiB SPI-NAND） |
 | 硬件接口 | 1× 2.5GbE（lan1，RTL8221B）+ 3× 1GbE（lan2..lan4）+ 10G XG-PON（Semtech GN28L96/GN28L97B）+ 双 USB 3.0 |
 | 固件版本 | ImmortalWrt（Linux 7.3.4，原生 NPU 线速硬件快转 + NPU-SQM v4 + 原生 PON / OMCI / BOSA 校准栈） |
-| 新分区架构 | 5 分区固定布局：mtd2 others（2 MiB，尾部 256 KiB 放 bootweb）+ mtd4 kernel（16 MiB @0x00700000）+ mtd5 ubi（233 MiB @0x01700000；现场生成 UBI 实测 rootfs_data 1760 LEB / 213.1 MiB，Overlay 可用约 190.2 MiB） |
+| 新分区架构 | 5 分区固定布局：mtd1 others（2 MiB，尾部 256 KiB 放 bootweb）+ mtd3 kernel（16 MiB @0x00700000）+ mtd4 ubi（233 MiB @0x01700000；现场生成 UBI 实测 rootfs_data 1760 LEB / 213.1 MiB，Overlay 可用约 190.2 MiB） |
 | 默认后台 | 管理地址 `http://192.168.1.1`，SSH / Web 用户名 `root`（首次刷机默认无密码） |
 
 | 类别 | 必备项 | 说明与注意事项 |
@@ -49,12 +51,11 @@ F7005MV3 采用 256 MiB（`0x10000000`，擦除块 128 KiB）SkyHigh SPI-NAND �
 
 | 新 MTD | 分区名 | 起始偏移 | 大小（十六进制） | 属性 | 合并来源与用途 |
 | --- | --- | --- | --- | --- | --- |
-| mtd0 | whole flash | 0x00000000 | 256 MiB (0x10000000) | 整片视图（可读写） | 覆盖整片 NAND，供 `mtdrw`/`dd` 按绝对偏移访问（与其它节点重叠） |
-| mtd1 | u-boot | 0x00000000 | 3 MiB (0x00300000) | 只读 | 原厂 133s 加密 U-Boot、BL31；env 在 `0x280000`，不单独建节点 |
-| mtd2 | others | 0x00300000 | 2 MiB (0x00200000) | 只读 | 原厂 BootImageNum；前 4 KiB 原厂数据，尾部 256 KiB 放 bootweb |
-| mtd3 | parameter tags | 0x00500000 | 2 MiB (0x00200000) | 只读 | 出厂 TAGH0201（MAC/SN/LOID）与光模块校准文件 |
-| mtd4 | kernel | 0x00700000 | 16 MiB (0x01000000) | 读写 | FIT 内核（payload ≤16 MiB；DTB 由 FIT 携带） |
-| mtd5 | ubi | 0x01700000 | 233 MiB (0x0e900000) | 读写(UBI) | 合并原 kernel1/2(80M) + osgi1/2(100M) + plugin_data(53M)，rootfs + rootfs_data |
+| mtd0 | u-boot | 0x00000000 | 3 MiB (0x00300000) | 只读 | 原厂 133s 加密 U-Boot、BL31；env 在 `0x280000`，不单独建节点 |
+| mtd1 | others | 0x00300000 | 2 MiB (0x00200000) | 只读 | 原厂 BootImageNum；前 4 KiB 原厂数据，尾部 256 KiB 放 bootweb |
+| mtd2 | parameter tags | 0x00500000 | 2 MiB (0x00200000) | 只读 | 出厂 TAGH0201（MAC/SN/LOID）与光模块校准文件 |
+| mtd3 | kernel | 0x00700000 | 16 MiB (0x01000000) | 读写 | FIT 内核（payload ≤16 MiB；DTB 由 FIT 携带） |
+| mtd4 | ubi | 0x01700000 | 233 MiB (0x0e900000) | 读写(UBI) | 合并原 kernel1/2(80M) + osgi1/2(100M) + plugin_data(53M)，rootfs + rootfs_data |
 
 ---
 
@@ -85,7 +86,7 @@ mtd list
 
 ## 第四章 步骤二：修改并保存 U-Boot 环境变量
 
-ImmortalWrt 内核已强制启用 `CONFIG_CMDLINE_FORCE=y` 且关闭了 `CONFIG_MTD_CMDLINE_PARTS`，开机时会自动以固件内置 DTB 识别 5 个实际分区（`whole flash` 视图可有可无）并自动挂载 `ubi0:rootfs`。因此原厂环境中的 `mtdids=nand0=spi-nand0`、`fdt_high=84000000` 与 `bootargs` 均保持原样无需改动，只需更新 `mtdparts` 与 `bootcmd` 两条环境变量。
+ImmortalWrt 内核已强制启用 `CONFIG_CMDLINE_FORCE=y` 且关闭了 `CONFIG_MTD_CMDLINE_PARTS`，开机时会自动以固件内置 DTB 识别 5 个实际分区（无 `whole flash`）并自动挂载 `ubi0:rootfs`。因此原厂环境中的 `mtdids=nand0=spi-nand0`、`fdt_high=84000000` 与 `bootargs` 均保持原样无需改动，只需更新 `mtdparts` 与 `bootcmd` 两条环境变量。
 
 > 说明：`CONFIG_CMDLINE_FORCE=y` 下 env 的 `bootargs` 会被内核忽略；根文件系统由 `patches-7.3/265-mtd-ubi-auto-rootfs-ubiblock.patch` 在 `rootfs` 卷 attach 时自动设为 ubiblock。bootweb 文档已按此修正，无需额外设置 bootargs。
 
@@ -93,7 +94,7 @@ ImmortalWrt 内核已强制启用 `CONFIG_CMDLINE_FORCE=y` 且关闭了 `CONFIG_
 
 ```text
 # 1. 更新 mtdparts（5 分区；内核实际以 DTB 为准，此项仅保持环境一致）
-setenv mtdparts 'mtdparts=spi-nand0:256m@0x0(whole flash),3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),16m@0x700000(kernel),233m@0x1700000(ubi)'
+setenv mtdparts 'mtdparts=spi-nand0:3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),16m@0x700000(kernel),233m@0x1700000(ubi)'
 
 # 2. 设置默认启动命令：从 kernel 分区读取 FIT 镜像到 0x88000000 并启动 #config-1
 setenv bootcmd 'mtd read kernel 0x88000000; bootm 0x88000000#config-1'
@@ -152,20 +153,19 @@ bootm 0x88000000#config-1
 cat /proc/mtd
 ```
 
-**预期正确输出（必须逐行吻合，尤其是 mtd4=01000000 与 mtd5=0e900000）**
+**预期正确输出（必须逐行吻合，尤其是 mtd3=01000000 与 mtd4=0e900000）**
 
 ```text
 dev:    size   erasesize  name
-mtd0: 10000000 00020000 "whole flash"
-mtd1: 00300000 00020000 "u-boot"
-mtd2: 00200000 00020000 "others"
-mtd3: 00200000 00020000 "parameter tags"
-mtd4: 01000000 00020000 "kernel"
-mtd5: 0e900000 00020000 "ubi"
+mtd0: 00300000 00020000 "u-boot"
+mtd1: 00200000 00020000 "others"
+mtd2: 00200000 00020000 "parameter tags"
+mtd3: 01000000 00020000 "kernel"
+mtd4: 0e900000 00020000 "ubi"
 ```
 
 > **【注意】门禁检查：分区不符请立即停止！**
-> 如果 `cat /proc/mtd` 中仍出现 `oem_kernel1` / `oem_kernel2`，或 `mtd4` 不是 `01000000 "kernel"`、`mtd5` 不是 `0e900000 "ubi"`，说明当前引导的仍是旧版镜像，请勿继续格式化或刷写，先重新编译/核对新版 `initramfs.itb`。
+> 如果 `cat /proc/mtd` 中仍出现 `oem_kernel1` / `oem_kernel2`，或 `mtd3` 不是 `01000000 "kernel"`、`mtd4` 不是 `0e900000 "ubi"`，说明当前引导的仍是旧版镜像，请勿继续格式化或刷写，先重新编译/核对新版 `initramfs.itb`。如果多出 `whole flash` 行、mtd 编号整体后移一位，说明用的是旧 6 节点 DTB，也不要继续。
 
 ### ▎ 6.2 将 sysupgrade 固件传输至光猫 /tmp/ 目录
 
@@ -183,27 +183,27 @@ tftp -g -r immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin 192.168
 ls -lh /tmp/*sysupgrade.bin
 ```
 
-### ▎ 6.3 首次切换必做：清格 233 MiB 新 UBI 分区（mtd5）
+### ▎ 6.3 首次切换必做：清格 233 MiB 新 UBI 分区（mtd4）
 
-由于新的 `mtd5 (0x01700000..0x10000000)` 同时横跨原厂 `kernel1/kernel2` 与旧版 UBI 区域，内部混有原厂非 UBI 数据与旧 UBI 头。刷写前先执行一次 `ubiformat`，将其彻底初始化为纯净的 233 MiB UBI 容器（耗时约 10～20 秒，请耐心等待完成）：
+由于新的 `mtd4 (0x01700000..0x10000000)` 同时横跨原厂 `kernel1/kernel2` 与旧版 UBI 区域，内部混有原厂非 UBI 数据与旧 UBI 头。刷写前先执行一次 `ubiformat`，将其彻底初始化为纯净的 233 MiB UBI 容器（耗时约 10～20 秒，请耐心等待完成）：
 
 ```text
 # 卸载可能已自动挂载的脏 UBI（若提示未挂载可忽略）
-ubidetach -m 5 2>/dev/null || true
+ubidetach -m 4 2>/dev/null || true
 
-# 全量格式化 mtd5 为干净的 233 MiB UBI 分区（自动跳过出厂坏块）
-ubiformat /dev/mtd5 -y
+# 全量格式化 mtd4 为干净的 233 MiB UBI 分区（自动跳过出厂坏块）
+ubiformat /dev/mtd4 -y
 ```
 
 ### ▎ 6.4 执行 sysupgrade -n 刷入正式固件
 
 ```text
-# 写入 kernel（mtd4）与 rootfs + rootfs_data（mtd5 UBI），刷完自动重启
+# 写入 kernel（mtd3）与 rootfs + rootfs_data（mtd4 UBI），刷完自动重启
 sysupgrade -n /tmp/immortalwrt-zte-zx279133-zte_f7005mv3-squashfs-sysupgrade.bin
 ```
 
 > **【注意】刷写过程中严禁断电或拔电源！**
-> 执行 `sysupgrade -n` 后，系统会自动将 `root` 写入 `ubi0:rootfs`、将 `kernel` 写入 `mtd4`，并自动创建占满剩余全部空间的 `ubi0:rootfs_data`，总耗时约 30～60 秒。
+> 执行 `sysupgrade -n` 后，系统会自动将 `root` 写入 `ubi0:rootfs`、将 `kernel` 写入 `mtd3`，并自动创建占满剩余全部空间的 `ubi0:rootfs_data`，总耗时约 30～60 秒。
 > 刷写完成后设备自动重启，此时**不要按键盘中断 U-Boot**，观察串口自动执行 `mtd read kernel 0x88000000; bootm 0x88000000#config-1` 并进入正式 ImmortalWrt 系统！
 
 ---
@@ -286,11 +286,11 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 
 ### ▎ A.5 实测结果
 
-> 前半为旧 8 分区布局的实测记录；5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）已于 2026-11-30 实机验证。
+> 前半为旧 8 分区布局的实测记录；5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）已于 2026-11-30 实机验证。当时 DTB 额外带 `whole flash` 视图；2026-12-03 回退后 DTS 为 5 个实际分区，mtd 编号整体前移一位。
 
 - 写入两步 `success` 并逐段校验；
 - 重启进入 ImmortalWrt 25.12.1 / Linux 7.3.6；
-- 旧布局 `/proc/mtd` 为 8 节点（mtd5=bootweb、mtd6=kernel、mtd7=ubi）；新布局为 5 分区（mtd2=others、mtd4=kernel、mtd5=ubi）；
+- 旧布局 `/proc/mtd` 为 8 节点（mtd5=bootweb、mtd6=kernel、mtd7=ubi）；旧 6 节点 DTB（带 whole flash）下为 mtd2=others、mtd4=kernel、mtd5=ubi；当前回退后的 5 节点 DTB 下为 mtd1=others、mtd3=kernel、mtd4=ubi；
 - 预构建 `rootfs.ubi`：rootfs 198 LEB，rootfs_data 1614 LEB；`/overlay` 可用 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs）：旧布局 rootfs 60 LEB、rootfs_data 1752 LEB；新布局实测 rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB；
 - 旧 bootcmd：`nand read 0x98000000 0x700000 0x100000; bootm 0x98000000; nand read 0x82000000 0x800000 0xf00000; bootm 0x82000000`；新 bootcmd：`nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000; nand read 0x88000000 0x700000 0x1000000; bootm 0x88000000`（kernel 载入地址取 `0x88000000`，避开 `0x80200000` 向上的解压区与 `fdt_high=0x84000000`）。

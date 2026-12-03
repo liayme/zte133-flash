@@ -5,6 +5,8 @@
 > 目的：说明 bootweb 是什么、怎么工作、为什么要求你改这三处，以及具体怎么改。
 > 约束：**不改 U-Boot 二进制**；bootweb 已刷在设备上，你只需要让固件与它的约定一致。
 
+> **2026-12-03 当前仓库状态**：`zte133-openwrt` 已回退到 `2bd455ae2e`，F7005 DTS 恢复为 5 个实际分区，没有 `whole flash` 节点（`mtd0=u-boot`、`mtd1=others`、`mtd2=parameter tags`、`mtd3=kernel`、`mtd4=ubi`）。本文示例中的 `whole flash` 是可选兼容项，bootweb 会忽略；不要为了凑 6 节点再把它加回去。`mtdparts` 使用不含 `whole flash` 的 5 段写法。
+
 ---
 
 ## 0. 一页结论

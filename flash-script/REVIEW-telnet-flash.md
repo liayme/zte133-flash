@@ -3,6 +3,8 @@
 结论：**日常刷机改走 bootweb；bootstrap 原厂用 telnet、OpenWrt 6 分区用 SSH；OpenWrt 5 分区用 kexec 临时诊断内核写入，不需要先升级到 6 分区。**
 bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，首次安装仍需要一条 Linux 通道或 U-Boot 控制台。
 
+> **2026-12-03**：`zte133-openwrt` 的 F7005 DTS 已回退到 `2bd455ae2e`，恢复为 5 个实际分区（无 `whole flash`）。用该仓库当前源码新编的固件属于“OpenWrt 5 分区”，bootstrap 走 kexec；6 分区/`whole flash` 流程只适用于其他构建。
+
 ---
 
 ## 一、实机事实

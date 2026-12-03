@@ -10,6 +10,8 @@
 
 三层最终都是 `kernel 16 MiB + ubi 233 MiB`；失败路径仍需要 TTL 救砖，所以“免拆”指正常流程，不是零风险。
 
+> **2026-12-03 DTS 回退**：`zte133-openwrt` 已回退到 `2bd455ae2e`，F7005 DTS 恢复为 5 个实际分区（`u-boot`、`others`、`parameter tags`、`kernel`、`ubi`），没有 `whole flash`、`u-boot-env`、`bootweb` 节点。用当前源码新编的固件请按 **5 分区**处理，bootstrap 走 `kexec`；不要按 6 分区/`whole flash` 流程操作。
+
 ## 仓库内容
 
 ```text
@@ -89,20 +91,23 @@ telnet/SSH 可用后：日常刷机看“刷机原理 → 3. bootweb 网页刷�
 
 ### 1. 分区布局
 
-设备 NAND 共 256 MiB，擦除块 128 KiB。最终 ImmortalWrt 采用与第三方固件一致的 5 分区布局（另加 whole flash 视图）：
+设备 NAND 共 256 MiB，擦除块 128 KiB。当前 ImmortalWrt DTS 采用 5 个实际分区，不提供 `whole flash` 整片视图：
 
-| 偏移 | 大小 | 原厂 | 最终 ImmortalWrt（5 分区） |
+| 偏移 | 大小 | 原厂 | 当前 ImmortalWrt（5 分区） |
 | --- | --- | --- | --- |
-| `0x0000000` | 256 MiB | 整片 NAND | whole flash（整片视图，可读写） |
-| `0x0000000` | 3 MiB | u-boot | u-boot（保留，只读；env 在 `0x280000`，不单独建节点） |
+| `0x0000000` | 3 MiB | u-boot | u-boot（只读；env 在 `0x280000`，不单独建节点） |
 | `0x0300000` | 2 MiB | others | others（只读；前 4 KiB 原厂数据，尾部 256 KiB 放 bootweb） |
 | `0x0500000` | 2 MiB | parameter tags | parameter tags（保留，只读） |
 | `0x0700000` | 16 MiB | wlan 余段 / usercfg / middle / kernel1 前段 | kernel |
 | `0x1700000` | 233 MiB | kernel1 余段 / kernel2 / osgi / plugin_data | ubi（rootfs + overlay） |
 
-`/proc/mtd` 中 `mtd0` 是整片 256 MiB 视图（可读写，供 `mtdrw`/`dd` 按绝对偏移访问），`mtd1` u-boot，`mtd2` others，`mtd3` parameter tags，`mtd4` kernel，`mtd5` ubi。bootweb 不再单独暴露，位于 others 尾部 `0x4C0000..0x500000`。脚本统一用 `/dev/mtd0` + 绝对偏移，避免分区编号差异。
+`/proc/mtd` 只有 5 个节点：`mtd0` u-boot、`mtd1` others、`mtd2` parameter tags、`mtd3` kernel、`mtd4` ubi。bootweb 位于 others 尾部 `0x4C0000..0x500000`（others 内偏移 `0x1C0000`），env 位于 u-boot 内 `0x280000`。
 
-> 2026-11-30 起 mtd3 label 由临时名 `bootflags` 改为原厂 `others`；bootweb 只接受 `others`，旧包需重新构建。
+由于没有 `whole flash`，普通 OpenWrt 不能按绝对偏移写前三个只读分区；bootstrap 使用 kexec 诊断内核写入 bootweb/env。原厂和带 `whole flash` 的旧 6 分区固件仍可直接按绝对偏移写。
+
+> 2026-11-30 起 mtd label 由临时名 `bootflags` 改为原厂 `others`；bootweb 只接受 `others`，旧包需重新构建。
+>
+> **2026-12-03**：之前 8 节点/带 `whole flash` 的 DTS 已随 `2bd455ae2e` 回退删除，上表是当前唯一布局。
 
 原厂没有 `mtdparts`，启动靠 `bootcmd=zxboot`；新内核的 DTB 使用固定分区，因此必须先把内核放到 `0x700000`、UBI 放到 `0x1700000`。
 
@@ -153,7 +158,7 @@ F7005 写入顺序为 **rootfs.ubi → kernel**（D840N 仍为 rootfs.ubi → dt
 
 > 标准 `sysupgrade.bin` 现在可以直接给 bootweb：root 是裸 squashfs 时，bootweb 会现场生成 UBI 容器；也仍然接受预构建的 `rootfs.ubi`。Linux 侧 `sysupgrade` 行为不变。
 
-旧 8 分区布局的实机结果：`mtd5=bootweb`、`mtd6=kernel`、`mtd7=ubi`；`rootfs_data` 1614 LEB，overlay 可用 178.7 MiB；系统为 ImmortalWrt 25.12.1 / Linux 7.3.6。新 5 分区布局实测：`mtd2=others`、`mtd4=kernel`、`mtd5=ubi`；rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB。
+旧 8 分区布局的实机结果：`mtd5=bootweb`、`mtd6=kernel`、`mtd7=ubi`；`rootfs_data` 1614 LEB，overlay 可用 178.7 MiB；系统为 ImmortalWrt 25.12.1 / Linux 7.3.6。旧 6 节点 DTB（额外带 `whole flash` 视图）实测：`mtd2=others`、`mtd4=kernel`、`mtd5=ubi`；rootfs 60 LEB、rootfs_data 1760 LEB（213.1 MiB），overlay 195.0 MiB、可用 190.2 MiB。当前回退后的 5 节点 DTB 编号整体前移一位：`mtd1=others`、`mtd3=kernel`、`mtd4=ubi`。
 
 ### 4. 本次接入遇到的问题
 
@@ -173,7 +178,7 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 
 ### 6. 单向窗口
 
-`ubiformat /dev/mtd5`（`0x1700000..0x10000000`，233 MiB）会同时擦掉原厂 `kernel1/rootfs1/kernel2/rootfs2` 及 osgi1/osgi2/plugin_data。执行到这一步后，失败只能靠 TTL/编程器和事先备份恢复。
+`ubiformat /dev/mtd4`（当前 5 节点 DTB；旧 6 节点 DTB 为 `/dev/mtd5`，`0x1700000..0x10000000`，233 MiB）会同时擦掉原厂 `kernel1/rootfs1/kernel2/rootfs2` 及 osgi1/osgi2/plugin_data。执行到这一步后，失败只能靠 TTL/编程器和事先备份恢复。
 
 ## 前置条件
 
@@ -202,8 +207,8 @@ python3 f7005_menu.py
 
 启动先选 `[1] 原厂 telnet` 或 `[2] OpenWrt SSH`，第 1 步自动检测：
 
-- 原厂 / OpenWrt 6 分区（有可写 `whole flash`）：进入下面的安装步骤；
-- OpenWrt 5 分区（无 `whole flash`）：使用 `kexec-kit/Image-diag` 临时启动 7.3.6 内核，忽略 DTB 的 `read-only`，由 initramfs 写入 bootweb/env；**不需要升级到 6 分区**。诊断内核只用于安装流程，不能作为日常固件。
+- 原厂 / 旧 OpenWrt 6 分区（有可写 `whole flash`）：进入下面的安装步骤；
+- OpenWrt 5 分区（无 `whole flash`，当前仓库 DTS 新编固件属于这一类）：使用 `kexec-kit/Image-diag` 临时启动 7.3.6 内核，忽略 DTB 的 `read-only`，由 initramfs 写入 bootweb/env；**不需要升级到 6 分区**。诊断内核只用于安装流程，不能作为日常固件。
 
 | 步骤 | 内容 | 说明 |
 | --- | --- | --- |
@@ -216,7 +221,7 @@ python3 f7005_menu.py
 注意事项：
 
 - bootweb 镜像绑定本机 U-Boot 指纹（flash `0x0..0x20000` 的 SHA256）；不一致时第 1 步报 `MISMATCH`，需按本机指纹重新编译。
-- OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（旧 1.4.0）没有该节点，改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
+- OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（当前 DTS 新编固件、旧 1.4.0）没有该节点，改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
 - bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂；原厂和 OpenWrt 6 分区使用同一份 `bootcmd`。
 - 第 5 步检测 `192.168.9.1:80` 需要本机同时有 `192.168.9.x` 地址；没有则设好 IP 后用浏览器打开 `http://192.168.9.1` 验证。
 - OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；没有密钥时菜单会交互提示密码（`sshpass` 或 OpenSSH askpass），也支持 `export F7005_SSH_PASS=...`，不会把密码写进脚本。
@@ -254,7 +259,7 @@ python3 f7005_mtdrw.py write 0x4C0000 /tmp/bootweb.img \
 python3 f7005_mtdrw.py read 0x4C0000 0x40000
 ```
 
-所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。
+所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。当前 5 节点 DTB 没有 `whole flash`，这些绝对偏移命令只适用于原厂或旧 6 分区固件；5 分区请走 `f7005_menu.py` 的 kexec 分支。
 
 ### f7005_env.py
 
@@ -300,7 +305,7 @@ ls -l back/mtd0.orig.bin      # 应为 268435456
 
 - 旧 8 分区布局：bootweb 写入 `0x700000`、网页服务 `192.168.9.1`、root/kernel 两步写入、FIT 启动、UBI rootfs/rootfs_data、overlay 178.7 MiB；
 - 标准 `sysupgrade.bin`（裸 squashfs root）在线生成 UBI 后刷写成功（旧布局：rootfs 60 LEB / rootfs_data 1752 LEB，overlay 189.3 MiB）；
-- 5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）实机刷写成功：`/proc/mtd` 为 whole flash + 5 分区，`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB；
+- 5 分区布局（bootweb @`0x4C0000`、kernel @`0x700000`、ubi @`0x1700000`）实机刷写成功：旧 6 节点 DTB 下 `/proc/mtd` 为 whole flash + 5 分区，当前 5 节点 DTB 下为 5 个实际分区、无 whole flash；`rootfs_data` 1760 LEB，overlay 可用 190.2 MiB；
 - bootweb 加载地址改为 `0x93000000`、上传缓冲 120 MiB 后，旧 1.4.0 包（36,229,421 B，5 节点 DTB）已实机完整写入：上传 `ready` 后 `rootfs.ubi 30,146,560 B → kernel 7,282,324 B`，擦除/写入/回读校验 `2/2 success`，重启进入 7.3.4 系统，`/proc/mtd` 5 节点，`/dev/ubi0_1` overlay 可用 171.4 MiB，bootweb 自身 sha256 未变；
 - 缺 `dtb` 成员时从 FIT 内嵌 DTB 提取；分区名已改回原厂 `others`。
 
@@ -328,7 +333,7 @@ bootweb 网页上传路径已实机验证：浏览器选择标准 `sysupgrade.bi
 
 - [刷机教程（TTL/initramfs 详细版）](docs/ZTE-ZXHN-F7005MV3-ImmortalWrt-刷机教程.md)
 - [bootweb F7005 对齐文档（分区/包格式）](bootweb/docs/F7005-THIRD-PARTY-ZTE133-ALIGN-20261130.md)
-- [bootweb 接入任务清单与实机记录](zte133-openwrt/docs/BOOTWEB-P0-P2-TASKS-2026-11-30.md)
-- [固件源码评审](zte133-openwrt/docs/REVIEW-2026-11-30.md)
+- [bootweb 接入任务清单与实机记录](docs/BOOTWEB-P0-P2-TASKS-2026-11-30.md)
+- [固件源码评审](docs/REVIEW-2026-11-30.md)
 - [刷机方案评审（bootweb + bootstrap）](flash-script/REVIEW-telnet-flash.md)
 - [mtdrw 使用说明](mtdrw/README.md)
