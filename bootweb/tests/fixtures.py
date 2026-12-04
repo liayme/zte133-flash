@@ -232,6 +232,13 @@ def nand_seed_sg350h():
     return b"S" * 0x20000 + b"E" * 0x1e0000
 
 
+def sg350h_initramfs(*, payload=None, dtb_board="star,sg350h", config="conf@00080002"):
+    """Raw OpenWrt initramfs FIT, written at kernel1 offset 0 (no slot)."""
+    if payload is None:
+        payload = b"K" * 4096
+    return fit(payload=payload, dtb=fdt_f7005(board=dtb_board), config=config)
+
+
 def sg350h_slot(*, fit_data=None, magic=None, flag=1, fit_size=None,
                 fit_crc=None, fit_offset=0x1e0, rootfs_offset=0,
                 rootfs_size=0, fit_total=None, header_crc=None, extra=b""):

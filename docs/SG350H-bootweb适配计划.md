@@ -69,15 +69,17 @@ SG350H 采用两阶段刷机：
 
 ```text
 bootcmd=nand read 0x92FFFFC0 0x47C0000 0x40000; bootm 0x92FFFFC0; run bootkernel; zxboot
-bootkernel=nand read 0x90000000 0x2200000 0x2000000; bootm 0x900001E0
+bootkernel=nand read 0x90000000 0x2200000 0x2000000; bootm 0x90000000; bootm 0x900001E0
 ```
+
+`bootm 0x90000000` 优先启动裸 `initramfs.itb`；失败后再按 `0x1e0` 启动厂商槽（正式 `sysupgrade` 写入后的 kernel1 和原厂 kernel1 都是槽格式）。
 
 启动顺序：
 
 1. 加载 bootweb；按住 Reset 进入服务模式。
 2. 不按 Reset，bootweb 跳过，执行 `run bootkernel`。
-3. 从 kernel1 读取槽，按 FIT 偏移 `0x1e0` 执行 `bootm`。
-4. `bootm` 失败时才执行 `zxboot` 兜底。
+3. 从 kernel1 读取到 `0x90000000`，先按裸 FIT 执行 `bootm 0x90000000`，再按槽偏移执行 `bootm 0x900001E0`。
+4. 两次 `bootm` 都失败时才执行 `zxboot` 兜底。
 
 说明：当前 kernel1 仍是原厂 initramfs，所以上述 bootcmd 实测会启动原厂 initramfs；写入 OpenWrt `initramfs-slot.bin` 后启动 OpenWrt initramfs。
 
@@ -360,29 +362,35 @@ python3 target/linux/zte/mkfw/zte-onu-mkfw.py \
 
 该产物只用于 bootweb Stage 1；正常固件仍使用 `sysupgrade.bin`。
 
-### 6.5 `initramfs.itb` 与 `initramfs-slot.bin` 的选择
+### 6.5 `initramfs.itb` 与 `initramfs-slot.bin` 的兼容策略
 
-U-Boot 的 `bootm` 可以直接引导裸 FIT；因此从 bootm 角度看，`initramfs.itb` 也能启动：
+两种格式都保留，默认使用裸 `initramfs.itb`：
 
-```text
-nand read 0x90000000 0x2200000 0x2000000
-bootm 0x90000000
-```
+| 格式 | 写入位置 | 引导方式 | 用途 |
+| --- | --- | --- | --- |
+| `initramfs.itb` | `kernel1 + 0` | `bootm 0x90000000` | Stage 1 默认 |
+| `initramfs-slot.bin` | `kernel1 + 0` | `bootm 0x900001E0` | 兼容 zxboot / 正式槽格式 |
 
-但当前方案仍推荐 `initramfs-slot.bin`，原因：
+bootweb 按输入 magic 自动区分：
 
-1. zxboot 兜底只认 kernel1 的 480 字节厂商槽头；裸 FIT 无法被 `zxboot` 启动。
-2. 正式 `sysupgrade.bin` 写入 kernel1 后也是槽格式；Stage 1 与最终格式一致，bootcmd 可以统一使用 `bootm 0x900001E0`。
-3. bootweb 当前只实现槽校验，直接接受裸 `.itb` 需要新增“现场写入 FIT”路径。
-4. 槽只额外增加 480 字节，不增加实质复杂度。
+- `d00dfeed...`：裸 FIT，校验 `bw_fit_check`、DTB compatible、容量后，直接写 `kernel1 + 0`。
+- `99999999...`：厂商槽，校验槽头/header CRC/FIT CRC/rootfs=0 后写 `kernel1 + 0`。
 
-如果后续决定 Stage 1 只写裸 FIT，则需要同时调整：
+bootcmd 同时兼容两种：
 
 ```text
 bootkernel=nand read 0x90000000 0x2200000 0x2000000; bootm 0x90000000; bootm 0x900001E0
 ```
 
-并让 bootweb 接受并校验裸 FIT；此时 zxboot 兜底在 Stage 1 不可用。
+`bootm 0x90000000` 先尝试裸 FIT；失败后再按槽偏移 `0x1e0` 启动。正式 `sysupgrade` 写入 kernel1 后是槽格式，第二条命令仍可启动。
+
+保留槽路径的原因：
+
+1. zxboot 兜底只认槽格式；Stage 1 写裸 FIT 时 zxboot 兜底不可用，bootweb 仍在 `others` 可作为恢复入口。
+2. 正式 kernel1 是槽格式，bootcmd 必须能处理第二种偏移。
+3. 槽校验代码和测试已存在，保留成本很低。
+
+因此：Stage 1 直接上传 `initramfs.itb`，不需要再生成 `initramfs-slot.bin`；槽格式作为兼容/兜底路径保留。
 
 ### 6.4 initramfs 内容要求
 
@@ -433,7 +441,7 @@ Stage 2 依赖 initramfs 内已有：
 
 ```text
 setenv bootweb 'nand read 0x92FFFFC0 0x47C0000 0x40000; bootm 0x92FFFFC0 serve'
-setenv bootkernel 'nand read 0x90000000 0x2200000 0x2000000; bootm 0x900001E0'
+setenv bootkernel 'nand read 0x90000000 0x2200000 0x2000000; bootm 0x90000000; bootm 0x900001E0'
 setenv bootcmd 'nand read 0x92FFFFC0 0x47C0000 0x40000; bootm 0x92FFFFC0; run bootkernel; zxboot'
 saveenv
 ```
@@ -442,8 +450,8 @@ saveenv
 
 1. 加载 bootweb；按住 Reset 进入服务模式。
 2. 不按 Reset，bootweb 跳过，执行 `run bootkernel`。
-3. 从 kernel1 读取槽，按 FIT 偏移 `0x1e0` 执行 `bootm`。
-4. `bootm` 失败时才执行 `zxboot` 兜底。
+3. 从 kernel1 读取到 `0x90000000`，先按裸 FIT 执行 `bootm 0x90000000`，再按槽偏移执行 `bootm 0x900001E0`。
+4. 两次 `bootm` 都失败时才执行 `zxboot` 兜底。
 
 已实测：
 

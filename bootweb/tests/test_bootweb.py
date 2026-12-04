@@ -22,7 +22,7 @@ from host.simulator import SparseNand
 from fixtures import (BOARD, F7005_BOARD, F7005_PREFIX, PREFIX, SG350H_BOARD,
                       SG350H_PREFIX, UBI_BOOTARGS, boot, fdt_f7005, fit, meta,
                       nand_seed, nand_seed_f7005, nand_seed_sg350h, root,
-                      sg350h_slot, squashfs, sys_parts_f7005, system, tar,
+                      sg350h_initramfs, sg350h_slot, squashfs, sys_parts_f7005, system, tar,
                       trailer, ubi, uimage)
 
 
@@ -887,6 +887,34 @@ class SourceTests(unittest.TestCase):
 
 
 class SG350HTests(EngineHarness, unittest.TestCase):
+    def test_raw_initramfs_fit_validates_one_kernel1_write_target(self):
+        data = sg350h_initramfs()
+        result = self.core.validate(data, layout="sg350h")
+        self.assertEqual(result.layout, 1)
+        self.assertEqual(result.count, 1)
+        write = result.writes[0]
+        self.assertEqual(write.name, b"kernel1")
+        self.assertEqual(write.offset, 0x2200000)
+        self.assertEqual(write.capacity, 0x2000000)
+        self.assertEqual(write.length, len(data))
+        self.assertEqual(write.data_offset, 0)
+
+    def test_raw_initramfs_fit_rejects_wrong_fdt_board(self):
+        data = sg350h_initramfs(dtb_board="zte,f7005mv3")
+        with self.assertRaisesRegex(ValidationError, "wrong FDT board"):
+            self.core.validate(data, layout="sg350h")
+
+    def test_engine_writes_raw_initramfs_to_kernel1(self):
+        data = sg350h_initramfs(payload=b"R" * (5 * 1024 * 1024))
+        nand = SparseNand(nand_seed_sg350h(), capabilities=0x1ff)
+        nand.bad.add(0x2600000)
+        rc, error = self.execute(data, nand, layout="sg350h")
+        self.assertEqual(rc, 0, error)
+        writes = [off for op, off in nand.events if op == "write"]
+        self.assertTrue(writes)
+        self.assertFalse(any(0x2600000 <= off < 0x2620000 for off in writes))
+        self.assertTrue(all(0x2200000 <= off < 0x4200000 for off in writes))
+
     def test_slot_validates_one_kernel1_write_target(self):
         data = sg350h_slot()
         result = self.core.validate(data, layout="sg350h")

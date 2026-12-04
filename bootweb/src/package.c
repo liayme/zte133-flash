@@ -118,8 +118,26 @@ static void span(struct bw_span *s,const uint8_t *p,struct member m,const char *
     bw_zero(s,sizeof(*s));s->data_offset=m.off;s->length=m.len;s->offset=off;s->capacity=cap;
     bw_copy(s->name,name,length(name)+1);bw_sha256(p+m.off,m.len,s->sha256);
 }
-/* SG350H initramfs slot: 480-byte vendor header + FIT, no rootfs. The input is
- * the exact build artifact; bootweb never wraps a bare .itb. */
+/* SG350H raw initramfs FIT: written directly at kernel1 offset 0. The bootcmd
+ * uses `bootm 0x90000000` for this shape; no vendor slot header is added. */
+static int fit_initramfs_validate(const uint8_t *p,size_t n,const struct bw_layout_info *li,
+                                  struct bw_result *out,char error[BW_ERROR_SIZE]) {
+    struct member m;struct bw_result r;
+    const uint8_t *dtb;size_t dtb_len;
+    if(n<4u||n>li->kernel_max)return bw_fail(error,"initramfs FIT length outside kernel1 limits");
+    if(bw_be32(p)!=0xd00dfeedu)return bw_fail(error,"initramfs FIT magic mismatch");
+    if(bw_fit_check(p,n,error))return -1;
+    if(bw_fit_dtb(p,n,&dtb,&dtb_len,error))return -1;
+    if(bw_fdt_layout(dtb,dtb_len,li->layout,error))return -1;
+    bw_zero(&r,sizeof(r));r.kind=BW_SYSTEM;r.layout=li->layout;r.package_bytes=n;
+    m.off=0;m.len=n;
+    span(&r.writes[0],p,m,li->root_name,li->kernel_offset,li->kernel_capacity);
+    r.count=1;
+    bw_sha256(p,n,r.package_sha256);
+    bw_copy(out,&r,sizeof(r));return 0;
+}
+/* Legacy SG350H initramfs slot: 480-byte vendor header + FIT, no rootfs. Kept
+ * for already-built slot images; raw FIT above is the preferred Stage 1 path. */
 static int slot_validate(const uint8_t *p,size_t n,const struct bw_layout_info *li,
                          struct bw_result *out,char error[BW_ERROR_SIZE]) {
     static const uint8_t magic[16]={0x99,0x99,0x99,0x99,0x44,0x44,0x44,0x44,
@@ -161,7 +179,10 @@ static int validate(const void *v,size_t n,const char *base,uint32_t layout,stru
     if(check_base&&(!base||!bw_hex64(base)||!li->base_sha256[0]||!bw_string(base,li->base_sha256)))
         return bw_fail(error,"unknown/unadapted installed U-Boot code base");
     if(n<1536||n>BW_MAX_UPLOAD)return bw_fail(error,"upload length outside fixed limits");
-    if(li->pkg_mode==BW_PKG_INITRAMFS_SLOT)return slot_validate(p,n,li,out,error);
+    if(li->pkg_mode==BW_PKG_INITRAMFS_SLOT) {
+        if(n>=4&&bw_be32(p)==0xd00dfeed)return fit_initramfs_validate(p,n,li,out,error);
+        return slot_validate(p,n,li,out,error);
+    }
     dirname(dir,li->board);
     system=bw_equal(p,dir,length(dir));
     if(system&&fwtool(p,n,layout,&end,error))return -1;
