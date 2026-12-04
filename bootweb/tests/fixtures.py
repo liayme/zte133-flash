@@ -12,6 +12,9 @@ BOARD = "zte_f7005mv3"
 PREFIX = "sysupgrade-" + BOARD
 F7005_BOARD = "zte_f7005mv3"
 F7005_PREFIX = "sysupgrade-" + F7005_BOARD
+SG350H_BOARD = "star_sg350h"
+SG350H_PREFIX = "sysupgrade-" + SG350H_BOARD
+SG350H_MAGIC = bytes.fromhex("999999994444444455555555aaaaaaaa")
 # whole-flash child first, then the third-party 5-partition table; DT order is
 # the /dev/mtdN numbering, exactly as zx279133-zte-f7005mv3.dts declares it.
 # The env stays at 0x280000 but is not a node; bootweb lives in the last
@@ -223,3 +226,33 @@ def nand_seed():
 
 def nand_seed_f7005():
     return nand_seed()
+
+
+def nand_seed_sg350h():
+    return b"S" * 0x20000 + b"E" * 0x1e0000
+
+
+def sg350h_slot(*, fit_data=None, magic=None, flag=1, fit_size=None,
+                fit_crc=None, fit_offset=0x1e0, rootfs_offset=0,
+                rootfs_size=0, fit_total=None, header_crc=None, extra=b""):
+    """Exact build-artifact shape: 480-byte vendor header + FIT, no rootfs."""
+    if fit_data is None:
+        fit_data = fit(dtb=fdt_f7005(board="star,sg350h"), config="conf@00080002")
+    header = bytearray(0x1e0)
+    header[0:16] = SG350H_MAGIC if magic is None else magic
+    struct.pack_into("<I", header, 0x50, flag)
+    total = 0x1e0 + ((len(fit_data) + 15) & ~15) if fit_total is None else fit_total
+    struct.pack_into("<I", header, 0x54, total)
+    struct.pack_into("<I", header, 0x58, len(fit_data) if fit_size is None else fit_size)
+    struct.pack_into("<I", header, 0x5c, fit_offset)
+    struct.pack_into("<I", header, 0x60,
+                     zlib.crc32(fit_data) & 0xffffffff if fit_crc is None else fit_crc)
+    struct.pack_into("<I", header, 0x64, rootfs_offset)
+    struct.pack_into("<I", header, 0x68, total)
+    struct.pack_into("<I", header, 0x6c, rootfs_size)
+    product = b"STAR SG350H/SG350 Ver1.1"
+    header[0x90:0x90 + len(product)] = product
+    crc = zlib.crc32(bytes(header[0x14:0x110])) & 0xffffffff
+    struct.pack_into("<I", header, 0x110, crc if header_crc is None else header_crc)
+    pad = bytes(-len(fit_data) % 16)
+    return bytes(header) + fit_data + pad + extra

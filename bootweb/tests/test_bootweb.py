@@ -19,9 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from host.core import Core, EnvStatus, LAYOUTS, Result, Task, ValidationError
 from host.simulator import SparseNand
-from fixtures import (BOARD, F7005_BOARD, F7005_PREFIX, PREFIX, UBI_BOOTARGS, boot,
-                      fdt_f7005, fit, meta, nand_seed, nand_seed_f7005, root,
-                      squashfs, sys_parts_f7005, system, tar, trailer, ubi, uimage)
+from fixtures import (BOARD, F7005_BOARD, F7005_PREFIX, PREFIX, SG350H_BOARD,
+                      SG350H_PREFIX, UBI_BOOTARGS, boot, fdt_f7005, fit, meta,
+                      nand_seed, nand_seed_f7005, nand_seed_sg350h, root,
+                      sg350h_slot, squashfs, sys_parts_f7005, system, tar,
+                      trailer, ubi, uimage)
 
 
 class ValidatorTests(unittest.TestCase):
@@ -101,8 +103,9 @@ class ValidatorTests(unittest.TestCase):
                 p = sys_parts_f7005()
                 p["dtb"] = fdt_f7005(**case)
                 self.reject(system(p), "FDT")
-        # Only id 0 (F7005) exists; every unknown id fails closed.
-        for layout in (1, 2, 3, 4, 5, 0xffffffff):
+        # Layout 1 is SG350H and has its own package/DTB gates; every id
+        # outside the compiled table fails closed.
+        for layout in (2, 3, 4, 5, 0xffffffff):
             rc, message = self.raw(system(), layout)
             self.assertNotEqual(rc, 0, layout)
             self.assertIn("unsupported partition layout id", message)
@@ -235,7 +238,7 @@ class EnvTests(EngineHarness, unittest.TestCase):
         env[0:4] = struct.pack("<I", zlib.crc32(bytes(env[4:])) & 0xffffffff)
         nand.blocks[0x280000] = env
         status, error = EnvStatus(), C.create_string_buffer(192)
-        rc = self.core.lib.bw_env_check_at(C.byref(nand.port), 0x280000,
+        rc = self.core.lib.bw_env_check_at(C.byref(nand.port), 0x280000, 0x20000,
                                            C.create_string_buffer(0x20000), 0x20000,
                                            C.byref(status), 0, error)
         self.assertEqual(rc, 0, error.value.decode())
@@ -247,6 +250,24 @@ class EnvTests(EngineHarness, unittest.TestCase):
         wrapper = self.check(nand)
         self.assertTrue(wrapper.crc_ok)
         self.assertFalse(wrapper.needs_repair)
+
+    def test_sg350h_env_is_512k_at_0x180000(self):
+        nand = SparseNand(nand_seed(), capabilities=0x1ff)
+        body = (b"baudrate=115200\0"
+                b"bootcmd=zxboot\0"
+                b"ethaddr=00:29:47:00:00:32\0")
+        env = bytearray(b"\xff" * 0x80000)
+        env[4:4 + len(body)] = body
+        env[0:4] = struct.pack("<I", zlib.crc32(bytes(env[4:])) & 0xffffffff)
+        nand.place(0x180000, env)
+        status, error = EnvStatus(), C.create_string_buffer(192)
+        rc = self.core.lib.bw_env_check_at(C.byref(nand.port), 0x180000, 0x80000,
+                                           C.create_string_buffer(0x80000), 0x80000,
+                                           C.byref(status), 0, error)
+        self.assertEqual(rc, 0, error.value.decode())
+        self.assertTrue(status.crc_ok)
+        self.assertFalse(status.needs_repair)
+        self.assertEqual(status.ethaddr.decode(), "00:29:47:00:00:32")
 
 
 class EngineTests(EngineHarness, unittest.TestCase):
@@ -824,14 +845,15 @@ class SourceTests(unittest.TestCase):
         # are installed after the read path has been discovered.
         self.assertIn("p->nand.erase = bw_f7005_erase_checked;", source)
         self.assertIn("p->nand.write_page = bw_f7005_write_checked;", source)
-        self.assertIn("p->nand.capabilities = BW_REQUIRED | BW_CAP_ROOT_WRITE | BW_CAP_NATIVE_LAYOUT;", source)
+        self.assertIn("p->nand.capabilities = BW_WRITE_CAPS;", source)
+        self.assertIn("BW_REQUIRED | BW_CAP_ROOT_WRITE | BW_CAP_KERNEL_WRITE | BW_CAP_NATIVE_LAYOUT", source)
         code = "\n".join(line for line in source.splitlines()
                          if not line.lstrip().startswith(("*", "/*", "//")))
         self.assertNotIn("run_command", code)  # the only mention is the warning comment
-        self.assertIn("BW_UPLOAD_BYTES (120u * 1024u * 1024u)", source)
+        self.assertIn("(120u * 1024u * 1024u)", source)
         self.assertIn("D4 per-boot random token", source)
         self.assertIn("p->upload_capacity = sizeof(bw_upload);", source)
-        self.assertIn("#define BW_UB_LINK_BASE   0x82000000ull", source)
+        self.assertIn("0x82000000ull", source)
 
     def test_vendor_ram_reset_and_write_entries_are_measured(self):
         source = (ROOT / "adapter/vendor_ram.c").read_text()
@@ -862,6 +884,50 @@ class SourceTests(unittest.TestCase):
         # The Reset mux is a different register (0x10e20000), so no special
         # "keep the LED mux through the gate" helper is needed.
         self.assertNotIn("bw_led_restore_mux", source)
+
+
+class SG350HTests(EngineHarness, unittest.TestCase):
+    def test_slot_validates_one_kernel1_write_target(self):
+        data = sg350h_slot()
+        result = self.core.validate(data, layout="sg350h")
+        self.assertEqual(result.layout, 1)
+        self.assertEqual(result.count, 1)
+        write = result.writes[0]
+        self.assertEqual(write.name, b"kernel1")
+        self.assertEqual(write.offset, 0x2200000)
+        self.assertEqual(write.capacity, 0x2000000)
+        self.assertEqual(write.length, len(data))
+        self.assertEqual(write.data_offset, 0)
+
+    def test_slot_rejects_magic_header_crc_and_rootfs(self):
+        for data in (sg350h_slot(magic=b"\0" * 16),
+                     sg350h_slot(header_crc=0),
+                     sg350h_slot(fit_crc=0),
+                     sg350h_slot(rootfs_size=1),
+                     sg350h_slot(fit_offset=0x1e1),
+                     sg350h_slot(extra=b"\xff")):
+            with self.assertRaises(ValidationError):
+                self.core.validate(data, layout="sg350h")
+
+    def test_slot_rejects_wrong_fdt_board(self):
+        wrong = fit(dtb=fdt_f7005(board="zte,f7005mv3"), config="conf@00080002")
+        with self.assertRaisesRegex(ValidationError, "wrong FDT board"):
+            self.core.validate(sg350h_slot(fit_data=wrong), layout="sg350h")
+
+    def test_engine_skips_bad_block_in_kernel1(self):
+        # Make the FIT large enough to cross the real 0x2600000 bad block.
+        payload = b"P" * (5 * 1024 * 1024)
+        data = sg350h_slot(fit_data=fit(payload=payload,
+                                        dtb=fdt_f7005(board="star,sg350h"),
+                                        config="conf@00080002"))
+        nand = SparseNand(nand_seed_sg350h(), capabilities=0x1ff)
+        nand.bad.add(0x2600000)
+        rc, error = self.execute(data, nand, layout="sg350h")
+        self.assertEqual(rc, 0, error)
+        writes = [off for op, off in nand.events if op == "write"]
+        self.assertTrue(writes)
+        self.assertFalse(any(0x2600000 <= off < 0x2620000 for off in writes))
+        self.assertTrue(all(0x2200000 <= off < 0x4200000 for off in writes))
 
 
 if __name__ == "__main__":

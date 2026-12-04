@@ -57,9 +57,21 @@
 #define BW_UART_BASE 0x10d0d000u
 #define BW_UART_DR   0x04u
 
+#ifdef BW_SG350H
+/* SG350H U-Boot 2021.01 reports relocaddr=0x9FF41000 with reloc off=0x17F41000,
+ * i.e. link base 0x88000000; MTD is "nand0" with 64-byte OOB. */
+#define BW_LAYOUT_ID      BW_LAYOUT_SG350H
+#define BW_UB_LINK_BASE   0x88000000ull
+#define BW_UPLOAD_BYTES   (32u * 1024u * 1024u)
+#define BW_WRITE_CAPS     (BW_REQUIRED | BW_CAP_KERNEL_WRITE | BW_CAP_NATIVE_LAYOUT)
+#else
 /* The F7005 vendor U-Boot 2021.01 (2024-05-16) reports relocaddr=0x9F6A7000
  * with reloc off=0x1D6A7000, i.e. link base 0x82000000. */
+#define BW_LAYOUT_ID      BW_LAYOUT_F7005
 #define BW_UB_LINK_BASE   0x82000000ull
+#define BW_UPLOAD_BYTES   (120u * 1024u * 1024u)
+#define BW_WRITE_CAPS     (BW_REQUIRED | BW_CAP_ROOT_WRITE | BW_CAP_KERNEL_WRITE | BW_CAP_NATIVE_LAYOUT)
+#endif
 /* recv() loads the vendor RX hook from a fixed image-relative slot. Measured
  * 2026-11-17 on 2021.01 (2024-05-16): two RX paths do
  *   adrp x0,<page>; ldr x3,[x0,#0xe0]; cbnz x3; ...; blr x3
@@ -77,9 +89,6 @@
 #define BW_ETH_DEV_MAC   0x14u
 
 #define BW_MAX_FRAME 1536u
-/* The F7005 window starts at 0x93000000, so it can hold the package plus the
- * generated UBI. */
-#define BW_UPLOAD_BYTES (120u * 1024u * 1024u)
 
 struct bw_ub_eth_dev {
     char name[16];                                    /* 0x00 */
@@ -146,10 +155,17 @@ _Static_assert(__builtin_offsetof(struct bw_ub_erase_info, next) == 0x50, "erase
  * in its first 4 KiB, bootweb in its last 256 KiB) and the stock "parameter
  * tags" window at 0x500000 -- is outside every write span. The F7005 env at
  * 0x280000 is never rewritten. */
+#ifdef BW_SG350H
+#define BW_WRITE_START 0x2200000u
+#define BW_WRITE_END   0x4200000u
+#define BW_ROOT_START  0u
+#define BW_ROOT_END    0u
+#else
 #define BW_WRITE_START 0x700000u
 #define BW_WRITE_END   0x1700000u
 #define BW_ROOT_START  0x1700000u
 #define BW_ROOT_END    0x10000000u
+#endif
 #endif
 
 static void bw_copy_bytes(void *dst, const void *src, size_t n) {
@@ -251,7 +267,9 @@ __asm__(
 void bw_rx_hook_entry(void *address, int length);
 void bw_rx_hook_c(void *address, int length);
 
-static unsigned char bw_scratch[BW_ERASE_SIZE] __attribute__((aligned(64)));
+/* Large enough for the SG350H 512 KiB U-Boot env block; F7005 only uses the
+ * first 128 KiB for its env and one erase block for page work. */
+static unsigned char bw_scratch[BW_ENV_MAX_SIZE] __attribute__((aligned(64)));
 static unsigned char bw_upload[BW_UPLOAD_BYTES] __attribute__((aligned(64)));
 
 static void bw_uart_putc(char c) {
@@ -350,9 +368,15 @@ static int bw_ub_init(void) {
  * writesize/oobsize. Nothing here calls into U-Boot; it only dumps. */
 #define BW_SCAN_START   0x9E000000ull
 #define BW_SCAN_END     0xA0000000ull
+#ifdef BW_SG350H
+#define BW_MTD_NAME     "nand0"
+#define BW_MTD_NAME_LEN 5u
+#define BW_MTD_OOB_SIZE 0x40u
+#else
 #define BW_MTD_NAME     "spi-nand0"
 #define BW_MTD_NAME_LEN 10u
 #define BW_MTD_OOB_SIZE 0x80u
+#endif
 #define BW_DUMP_BYTES   0x100u
 #define BW_DISCOVER_MAX 4u
 
@@ -799,10 +823,10 @@ static int bw_eth_init(void) {
     return 0;
 }
 static int bw_eth_start(void *context) {
-    void *bd;
-    int rc;
     (void)context;
     if (!bw_eth) return -1;
+    void *bd;
+    int rc;
 #if BW_VENDOR_DEBUG
     bw_log_text("[bootweb] ethstate=0x");
     bw_log_hex((uint64_t)(uint32_t)bw_eth->state, 8);
@@ -976,7 +1000,7 @@ int bw_vendor_probe(struct bw_platform *p) {
     p->scratch = bw_scratch;
     p->scratch_capacity = sizeof(bw_scratch);
     p->token[0] = 0;
-    p->layout = BW_LAYOUT_F7005;
+    p->layout = BW_LAYOUT_ID;
     p->listen = bw_no_listen;
     p->accept = bw_no_accept;
     p->recv = bw_no_recv;
@@ -1019,7 +1043,7 @@ int bw_vendor_probe(struct bw_platform *p) {
     p->upload = bw_upload;
     p->upload_capacity = sizeof(bw_upload);
 #if BW_VENDOR_WRITE_ENABLE
-    p->nand.capabilities = BW_REQUIRED | BW_CAP_ROOT_WRITE | BW_CAP_NATIVE_LAYOUT;
+    p->nand.capabilities = BW_WRITE_CAPS;
     p->nand.erase = bw_f7005_erase_checked;
     p->nand.write_page = bw_f7005_write_checked;
     p->reboot = bw_f7005_reboot;

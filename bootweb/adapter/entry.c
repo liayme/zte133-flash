@@ -50,11 +50,24 @@ int atoi(const char *s) {
  * The F7005 pin already reads as GPIO (11) in the vendor U-Boot, and the RMW
  * is a no-op there. The original value is always restored after sampling.
  * Iron law: never touch GPIO DIR/output registers (read-only input). */
+#ifdef BW_SG350H
+/* SG350H: Reset = gpio0 line0.  gpio-ranges maps line0 to pinctrl pin p0-14,
+ * not p0-0.  p0-14 mux is 0x10e20000 bits[30:29], GPIO value 1; the vendor
+ * U-Boot leaves it in function 0, so the data bit floats low until the mux
+ * is switched.  With the mux set, released reads bit0 = 1 and pressed reads
+ * 0 (active-low, measured on the board). */
+#define BW_RESET_PINMUX   0x10e20000u
+#define BW_RESET_MUX_MASK 0x60000000u  /* bits[30:29] = p0-14 */
+#define BW_RESET_MUX_GPIO 0x20000000u  /* GPIO function for p0-14 = 1 */
+#define BW_RESET_DATA     0x10d10014u
+#define BW_RESET_BIT      0x0001u
+#else
 #define BW_RESET_PINMUX   0x10e20000u
 #define BW_RESET_MUX_MASK 0x00000e00u  /* bits[11:9] */
 #define BW_RESET_MUX_GPIO 0x00000600u  /* bits[11:9] = 11 */
 #define BW_RESET_DATA     0x10d10014u
 #define BW_RESET_BIT      0x10u        /* mask for line 4, not the bit number */
+#endif
 /* How long to wait for a press before falling back to a normal boot. Measured
  * cold-boot timing (F7005MV3, 2026-11-18): vendor key check ~3.4 s after
  * power-on, this entry ~3.7 s, so without a wait the usable press window is
@@ -95,20 +108,122 @@ static int bw_reset_pressed(void *context) {
     return (*data & BW_RESET_BIT) ? 0 : 1;  /* active-low: 0 = pressed */
 }
 
-/* ---- Status LEDs (F7005MV3) ------------------------------------------
- * The four panel LAN lamps (LAN1/2.5G .. LAN4) are gpio4 offsets 2..5,
- * active-low.  By default the vendor leaves them in the "lan_ledN" pinctrl
- * function (mux value 0) for the PHY/LED engine, so they stay dark without
- * the vendor zxic,zx-leds driver.  The vendor itself switches these pins to
- * GPIO for manual brightness, so we do the same: gpio4 offset 2 is pinctrl
- * pin 62, so offsets 2..5 are pins 62..65, whose 1-bit mux fields live in
- * 0x10e20010 bits[8..11] (GPIO = 1; measured on the board with the lamps
- * visibly lit).
+/* ---- Status LEDs -----------------------------------------------------
+ * F7005MV3: the four panel LAN lamps (LAN1/2.5G .. LAN4) are gpio4 offsets
+ * 2..5, active-low, muxed to the PHY/LED engine, so they need a pinctrl mux
+ * switch to GPIO.
  *
- * Only that field and gpio4 bits 2..5 are written.  The Reset pin's mux is a
- * different register (0x10e20000) and is not touched here.  GPIO registers
- * are 16-bit (the driver uses readw/writew).  A normal-boot exit puts the mux
- * and DIR back; serve keeps them. */
+ * SG350H: the three GPIO LAN lamps are gpio4 line3/line4/line5 =
+ * LAN2/LAN3/LAN4 (active-low); line2 is not a panel LAN.  LAN1 is the
+ * external gpy211c PHY LED0 on mdio1 (PHY 7, register 0x1b), driven
+ * directly so it blinks with the GPIO lamps and stays on in serve mode.
+ *
+ * GPIO registers are 16-bit (the driver uses readw/writew).  A normal-boot
+ * exit restores the original data and DIR; serve keeps the lamps claimed. */
+#ifdef BW_SG350H
+#define BW_SG_LED_BANK   0x10d10100u
+#define BW_SG_LED_BITS   0x0038u       /* gpio4 line3/4/5 = LAN2/3/4 */
+#define BW_SG_LED_MUX    0x10e20010u
+#define BW_SG_LED_MUX_MASK 0x00000f00u  /* p4-6..p4-9 mux fields */
+#define BW_SG_LED_MUX_GPIO 0x00000f00u
+static uint16_t bw_sg_led_dir, bw_sg_led_data;
+static uint32_t bw_sg_led_mux;
+/* mdio1 external bus: PHY 7 register 0x1b, LED0 manual control. */
+#define BW_SG_MDIO_BASE 0x14f02000u
+#define BW_SG_MDIO_PHY  7
+#define BW_SG_MDIO_LED  0x1bu
+static uint16_t bw_sg_phy_orig, bw_sg_phy_base;
+static int bw_sg_phy_valid;
+static int bw_led_ready;
+static uint32_t bw_sg_mdio_rd(uint32_t off) {
+    return *(volatile uint32_t *)(uintptr_t)(BW_SG_MDIO_BASE + off);
+}
+static void bw_sg_mdio_wr(uint32_t off, uint32_t value) {
+    *(volatile uint32_t *)(uintptr_t)(BW_SG_MDIO_BASE + off) = value;
+}
+static int bw_sg_mdio_xfer(uint32_t control) {
+    uint32_t i;
+    bw_sg_mdio_wr(0x10u, 0);
+    bw_sg_mdio_wr(0x14u, control | (1u << 14));
+    for (i = 0; i < 100000u; i++) {
+        if (bw_sg_mdio_rd(0x10u) & 1u) {
+            bw_sg_mdio_wr(0x10u, 0);
+            bw_sg_mdio_wr(0x14u, control);
+            return 0;
+        }
+    }
+    bw_sg_mdio_wr(0x10u, 0);
+    bw_sg_mdio_wr(0x14u, control);
+    return -1;
+}
+static int bw_sg_mdio_write(int phy, int reg, uint16_t value) {
+    uint32_t control = (1u << 12) | ((uint32_t)phy << 5) |
+                       (uint32_t)reg | (1u << 10);
+    bw_sg_mdio_wr(0x04u, value);
+    return bw_sg_mdio_xfer(control);
+}
+static int bw_sg_mdio_read(int phy, int reg, uint16_t *value) {
+    uint32_t control = (1u << 12) | ((uint32_t)phy << 5) |
+                       (uint32_t)reg | (2u << 10);
+    if (bw_sg_mdio_xfer(control)) return -1;
+    *value = (uint16_t)(bw_sg_mdio_rd(0x08u) & 0xffffu);
+    return 0;
+}
+static void bw_sg_phy_led_init(void) {
+    uint16_t v;
+    if (bw_sg_mdio_read(BW_SG_MDIO_PHY, BW_SG_MDIO_LED, &v)) return;
+    bw_sg_phy_orig = v;
+    /* manual mode, active-low polarity, LED0 off for the blink phase */
+    bw_sg_phy_base = (uint16_t)((v & ~0x0100u) | 0x1000u);
+    if (bw_sg_mdio_write(BW_SG_MDIO_PHY, BW_SG_MDIO_LED, bw_sg_phy_base) == 0)
+        bw_sg_phy_valid = 1;
+}
+static void bw_sg_phy_led_set(int on) {
+    if (!bw_sg_phy_valid) return;
+    bw_sg_mdio_write(BW_SG_MDIO_PHY, BW_SG_MDIO_LED,
+                     (uint16_t)(bw_sg_phy_base | (on ? 1u : 0u)));
+}
+static void bw_led_apply(int on) {
+    volatile uint16_t *set = (volatile uint16_t *)(BW_SG_LED_BANK + 0x18u);
+    volatile uint16_t *clr = (volatile uint16_t *)(BW_SG_LED_BANK + 0x1cu);
+    if (on) *clr = BW_SG_LED_BITS; else *set = BW_SG_LED_BITS;
+    bw_sg_phy_led_set(on);
+}
+static int bw_led_init(void) {
+    volatile uint32_t *mux = (volatile uint32_t *)BW_SG_LED_MUX;
+    volatile uint16_t *dir = (volatile uint16_t *)BW_SG_LED_BANK;
+    volatile uint16_t *data = (volatile uint16_t *)(BW_SG_LED_BANK + 0x14u);
+    volatile uint16_t *set = (volatile uint16_t *)(BW_SG_LED_BANK + 0x18u);
+    uint32_t m;
+    if (bw_led_ready) return 1;
+    m = *mux;
+    *mux = (m & ~BW_SG_LED_MUX_MASK) | BW_SG_LED_MUX_GPIO;
+    if ((*mux & BW_SG_LED_MUX_MASK) != BW_SG_LED_MUX_GPIO) { *mux = m; return 0; }
+    bw_sg_led_mux = m;
+    bw_sg_led_dir = *dir; bw_sg_led_data = *data;
+    *set = BW_SG_LED_BITS; /* preset unlit */
+    *dir = (uint16_t)(bw_sg_led_dir | BW_SG_LED_BITS);
+    bw_sg_phy_led_init();
+    bw_led_ready = 1;
+    return 1;
+}
+static void bw_led_restore(void) {
+    volatile uint32_t *mux = (volatile uint32_t *)BW_SG_LED_MUX;
+    volatile uint16_t *dir = (volatile uint16_t *)BW_SG_LED_BANK;
+    volatile uint16_t *set = (volatile uint16_t *)(BW_SG_LED_BANK + 0x18u);
+    volatile uint16_t *clr = (volatile uint16_t *)(BW_SG_LED_BANK + 0x1cu);
+    if (!bw_led_ready) return;
+    if (bw_sg_led_data & BW_SG_LED_BITS) *set = BW_SG_LED_BITS;
+    else *clr = BW_SG_LED_BITS;
+    *dir = bw_sg_led_dir;
+    *mux = bw_sg_led_mux;
+    if (bw_sg_phy_valid) {
+        bw_sg_mdio_write(BW_SG_MDIO_PHY, BW_SG_MDIO_LED, bw_sg_phy_orig);
+        bw_sg_phy_valid = 0;
+    }
+    bw_led_ready = 0;
+}
+#else
 #define BW_LED_BANK      0x10d10100u
 #define BW_LED_SET       (BW_LED_BANK + 0x18u)
 #define BW_LED_CLEAR     (BW_LED_BANK + 0x1cu)
@@ -139,17 +254,18 @@ static int bw_led_init(void) {
     bw_led_ready = 1;
     return 1;
 }
-static void bw_led_cb(void *context, int on) {
-    (void)context;
-    if (bw_led_ready) bw_led_apply(on);
-}
-static void bw_led_off(void) { if (bw_led_ready) bw_led_apply(0); }
 static void bw_led_restore(void) {
     if (!bw_led_ready) return;
     *(volatile uint16_t *)BW_LED_BANK = bw_led_dir_orig;
     *(volatile uint32_t *)BW_LED_MUX_REG = bw_led_mux_orig;
     bw_led_ready = 0;
 }
+#endif
+static void bw_led_cb(void *context, int on) {
+    (void)context;
+    if (bw_led_ready) bw_led_apply(on);
+}
+static void bw_led_off(void) { if (bw_led_ready) bw_led_apply(0); }
 static void bw_led_delay_ms(unsigned ms) {
     uint64_t t0 = bw_gate_milliseconds(0);
     while (bw_gate_milliseconds(0) - t0 < ms) { }
@@ -182,8 +298,13 @@ static int bw_reset_gate(void) {
      * same 3 s and then restores mux/DIR below. */
     bw_led_init();
     io.context = 0;
+#ifdef BW_SG350H
+    /* gpio0 line0 = p0-14; released 1, pressed 0, measured on the board. */
+    io.gpio_verified = 1;
+#else
     /* Both pins have been bench-measured for press/release and polarity. */
     io.gpio_verified = 1;
+#endif
     io.pressed = bw_reset_pressed;
     io.milliseconds = bw_gate_milliseconds;
     io.poll = bw_gate_poll;

@@ -9,7 +9,7 @@ import sys
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
-LAYOUTS = {"f7005": 0}
+LAYOUTS = {"f7005": 0, "sg350h": 1}
 STATES = ("idle", "receiving", "validating", "ready", "queued", "writing", "success", "failed", "cancelled")
 MAX_UPLOAD = 0x0FA10000
 
@@ -95,7 +95,7 @@ class Core:
             "bw_validate": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Result), C.c_void_p], C.c_int),
             "bw_execute": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Port), C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_env_check": ([C.POINTER(Port), C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_void_p], C.c_int),
-            "bw_env_check_at": ([C.POINTER(Port), C.c_uint32, C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_int, C.c_void_p], C.c_int),
+            "bw_env_check_at": ([C.POINTER(Port), C.c_uint32, C.c_uint32, C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_int, C.c_void_p], C.c_int),
             "bw_task_init": ([C.POINTER(Task), C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.c_char_p], C.c_int),
             "bw_task_begin": ([C.POINTER(Task), C.c_size_t, C.c_uint64], C.c_int),
             "bw_task_feed": ([C.POINTER(Task), C.c_void_p, C.c_size_t], C.c_int),

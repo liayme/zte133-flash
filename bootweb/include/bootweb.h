@@ -10,13 +10,15 @@
 #define BW_API __attribute__((visibility("default")))
 #endif
 
-/* Only F7005MV3 is built today. New models must add a layout id, a table
- * entry in layout.c, an FDT validator and their own adapter constants; nothing
- * below assumes the F7005 offsets outside the layout table. */
+/* F7005MV3 and SG350H are built from this tree. New models must add a layout
+ * id, a table entry in layout.c, an FDT validator and their own adapter
+ * constants; nothing below assumes a board's offsets outside the table. */
 #define BW_BOARD_F7005 "zte_f7005mv3"
+#define BW_BOARD_SG350H "star_sg350h"
 /* Displayed on the recovery page and /api/state; bump for every test build. */
-#define BW_VERSION "2026.12.01"
+#define BW_VERSION "2026.12.04"
 #define BW_FDT_F7005 "zte,f7005mv3"
+#define BW_FDT_SG350H "star,sg350h"
 /* Test builds define BW_TEST_BASE so bw_test_build() refuses to load them as
  * production; the value itself is unused. */
 /* F7005 fingerprint window is the read-only first erase block (0x0..0x20000).
@@ -27,6 +29,15 @@
 #define BW_BASE_F7005 BW_TEST_BASE_F7005
 #else
 #define BW_BASE_F7005 ""
+#endif
+#endif
+/* SG350H zxboot fingerprint window: first erase block of the boot partition.
+ * Empty until measured on hardware; test builds may override. */
+#ifndef BW_BASE_SG350H
+#ifdef BW_TEST_BASE_SG350H
+#define BW_BASE_SG350H BW_TEST_BASE_SG350H
+#else
+#define BW_BASE_SG350H ""
 #endif
 #endif
 /* F7005 boards in the field use at least these two U-Boot builds. Keep one
@@ -40,14 +51,15 @@
 #define BW_MAX_UPLOAD 0x0fa10000u
 #define BW_ERROR_SIZE 192u
 
-/* Only one table is supported today. Counts below are DT nodes, not just
- * writable partitions: F7005 has 5 usable partitions (u-boot, others,
- * parameter tags, kernel, ubi) plus the optional "whole flash" aggregate node.
+/* Counts below are DT nodes, not just writable partitions: F7005 has 5 usable
+ * partitions plus the optional "whole flash" aggregate node. SG350H has 7.
  * New models append an enum value and a matching table entry. */
-enum bw_layout { BW_LAYOUT_F7005 = 0, BW_LAYOUT_COUNT = 1 };
-/* Per-layout platform constants. F7005MV3 is u-boot/env/others/bootweb/kernel/
- * ubi where the installed-code fingerprint is the first read-only erase block
- * and the partition DTB is validated from the package, not read from flash. */
+enum bw_layout { BW_LAYOUT_F7005 = 0, BW_LAYOUT_SG350H = 1, BW_LAYOUT_COUNT = 2 };
+enum bw_update_mode { BW_UPDATE_FULL = 0, BW_UPDATE_INITRAMFS_STAGE = 1 };
+enum bw_pkg_mode { BW_PKG_SYSUPGRADE_UBI = 0, BW_PKG_INITRAMFS_SLOT = 1 };
+/* Per-layout platform constants. The installed-code fingerprint is the first
+ * read-only erase block; the partition DTB is validated from the package, not
+ * read from flash. */
 struct bw_layout_info {
     uint32_t layout;
     uint32_t base_offset, base_size; /* installed-code fingerprint window */
@@ -59,9 +71,15 @@ struct bw_layout_info {
     const char *board;               /* CONTROL/package directory board id */
     const char *model;               /* human-readable model shown by the page */
     const char *fdt_board;           /* required root compatible */
-    const char *root_name;           /* filesystem image member/span name */
+    const char *root_name;           /* filesystem/target span name */
     const char *const *devices;      /* required metadata supported_devices,
                                       * each must appear exactly once */
+    /* Board/update fields. F7005 keeps FULL + SYSUPGRADE_UBI; SG350H uses
+     * INITRAMFS_STAGE + INITRAMFS_SLOT and writes only kernel1. */
+    uint32_t kernel_offset, kernel_capacity, kernel_max;
+    uint32_t update_mode, pkg_mode;
+    uint32_t env_offset, env_size, env_require_envver;
+    uint32_t bootm_addr, payload_addr, upload_bytes;
 };
 BW_API const struct bw_layout_info *bw_layout_info(uint32_t layout);
 BW_API const char *bw_layout_base(uint32_t layout);
@@ -97,7 +115,9 @@ enum bw_caps {
     BW_CAP_NATIVE_LAYOUT = 1u << 5,
     /* Write build: install kernel + root. Everything below the kernel (u-boot,
      * others/bootweb, parameter tags) stays read-only. */
-    BW_CAP_ROOT_WRITE = 1u << 7
+    BW_CAP_ROOT_WRITE = 1u << 7,
+    /* Initramfs-stage build: install only the kernel1 slot. */
+    BW_CAP_KERNEL_WRITE = 1u << 8
 };
 #define BW_REQUIRED (BW_CAP_RAM_NETWORK | BW_CAP_ECC_BADBLOCK | BW_CAP_RAM_BACKUP)
 struct bw_port {
@@ -132,8 +152,10 @@ BW_API int bw_execute(const void *, size_t, const char *base_hash, uint32_t layo
 
 /* F7005 env block at 0x280000 (128 KiB): standard little-endian CRC over
  * bytes[4..], no envver marker. The check is read-only; the env is never
- * rewritten here. New models must supply their own offset and marker policy. */
+ * rewritten here. New models supply their own offset, size and marker policy. */
 #define BW_ENV_F7005_OFFSET 0x280000u
+#define BW_ENV_F7005_SIZE 0x20000u
+#define BW_ENV_MAX_SIZE 0x80000u
 struct bw_env_status {
     uint32_t crc_ok, version_ok, needs_repair;
     uint32_t crc_stored, crc_calc;
@@ -142,9 +164,10 @@ struct bw_env_status {
 /* bw_env_check() checks BW_ENV_F7005_OFFSET without requiring envver. */
 BW_API int bw_env_check(const struct bw_port *, void *scratch, size_t scratch_bytes,
                         struct bw_env_status *, char error[BW_ERROR_SIZE]);
-BW_API int bw_env_check_at(const struct bw_port *, uint32_t offset, void *scratch,
-                           size_t scratch_bytes, struct bw_env_status *,
-                           int require_envver, char error[BW_ERROR_SIZE]);
+BW_API int bw_env_check_at(const struct bw_port *, uint32_t offset, uint32_t size,
+                           void *scratch, size_t scratch_bytes,
+                           struct bw_env_status *, int require_envver,
+                           char error[BW_ERROR_SIZE]);
 
 /* One upload and task per bootweb instance; the caller serializes HTTP events.
  * The frozen upload buffer remains owned by the task through success/failure.

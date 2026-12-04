@@ -118,6 +118,38 @@ static void span(struct bw_span *s,const uint8_t *p,struct member m,const char *
     bw_zero(s,sizeof(*s));s->data_offset=m.off;s->length=m.len;s->offset=off;s->capacity=cap;
     bw_copy(s->name,name,length(name)+1);bw_sha256(p+m.off,m.len,s->sha256);
 }
+/* SG350H initramfs slot: 480-byte vendor header + FIT, no rootfs. The input is
+ * the exact build artifact; bootweb never wraps a bare .itb. */
+static int slot_validate(const uint8_t *p,size_t n,const struct bw_layout_info *li,
+                         struct bw_result *out,char error[BW_ERROR_SIZE]) {
+    static const uint8_t magic[16]={0x99,0x99,0x99,0x99,0x44,0x44,0x44,0x44,
+                                    0x55,0x55,0x55,0x55,0xaa,0xaa,0xaa,0xaa};
+    struct member m;struct bw_result r;size_t fit_off,fit_size,fit_total;
+    const uint8_t *dtb;size_t dtb_len;
+    if(n<0x1e0u+8u||n>li->kernel_max)return bw_fail(error,"initramfs slot length outside kernel1 limits");
+    if(!bw_equal(p,magic,sizeof(magic)))return bw_fail(error,"initramfs slot magic mismatch");
+    if(bw_le32(p+0x50)!=1u)return bw_fail(error,"initramfs slot flag unsupported");
+    fit_total=bw_le32(p+0x54);fit_size=bw_le32(p+0x58);fit_off=bw_le32(p+0x5c);
+    if(fit_off!=0x1e0u||!fit_size||fit_size>n-fit_off)
+        return bw_fail(error,"initramfs slot FIT offset/size invalid");
+    if(fit_total!=0x1e0u+((fit_size+15u)&~15u)||n!=fit_total)
+        return bw_fail(error,"initramfs slot length/padding mismatch");
+    if(bw_le32(p+0x60)!=bw_crc32(p+fit_off,fit_size))
+        return bw_fail(error,"initramfs slot FIT CRC mismatch");
+    if(bw_le32(p+0x64)||bw_le32(p+0x6c))
+        return bw_fail(error,"initramfs slot must not carry a rootfs");
+    if(bw_le32(p+0x110)!=bw_crc32(p+0x14,0x110u-0x14u))
+        return bw_fail(error,"initramfs slot header CRC mismatch");
+    if(bw_fit_check(p+fit_off,fit_size,error))return -1;
+    if(bw_fit_dtb(p+fit_off,fit_size,&dtb,&dtb_len,error))return -1;
+    if(bw_fdt_layout(dtb,dtb_len,li->layout,error))return -1;
+    bw_zero(&r,sizeof(r));r.kind=BW_SYSTEM;r.layout=li->layout;r.package_bytes=n;
+    m.off=0;m.len=n;
+    span(&r.writes[0],p,m,li->root_name,li->kernel_offset,li->kernel_capacity);
+    r.count=1;
+    bw_sha256(p,n,r.package_sha256);
+    bw_copy(out,&r,sizeof(r));return 0;
+}
 static int validate(const void *v,size_t n,const char *base,uint32_t layout,struct bw_result *out,char error[BW_ERROR_SIZE],int check_base) {
     const uint8_t *p=v;struct member m[4];struct bw_result r;size_t end=n;int system;
     const struct bw_layout_info *li;char dir[64],control[40];
@@ -129,6 +161,7 @@ static int validate(const void *v,size_t n,const char *base,uint32_t layout,stru
     if(check_base&&(!base||!bw_hex64(base)||!li->base_sha256[0]||!bw_string(base,li->base_sha256)))
         return bw_fail(error,"unknown/unadapted installed U-Boot code base");
     if(n<1536||n>BW_MAX_UPLOAD)return bw_fail(error,"upload length outside fixed limits");
+    if(li->pkg_mode==BW_PKG_INITRAMFS_SLOT)return slot_validate(p,n,li,out,error);
     dirname(dir,li->board);
     system=bw_equal(p,dir,length(dir));
     if(system&&fwtool(p,n,layout,&end,error))return -1;
@@ -171,7 +204,7 @@ static int validate(const void *v,size_t n,const char *base,uint32_t layout,stru
          * only the layout gate. Writes are root (whole 233 MiB ubi partition)
          * and kernel (16 MiB @0x700000). */
         span(&r.writes[0],p,m[3],li->root_name,li->root_offset,li->root_capacity);
-        span(&r.writes[1],p,m[1],"kernel",li->write_floor,0x1000000u);r.count=2;
+        span(&r.writes[1],p,m[1],"kernel",li->kernel_offset,li->kernel_capacity);r.count=2;
         if(r.root_generated) {
             /* Show the real write size in the confirmation plan; the UBI
              * stream itself is built at execute time. */

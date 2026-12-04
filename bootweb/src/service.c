@@ -43,8 +43,12 @@ static int enabled(struct server *s) {
     const struct bw_layout_info *li=bw_layout_info(s->task.layout);
     if(!li||(caps&BW_REQUIRED)!=BW_REQUIRED)return 0;
     if(!(caps&BW_CAP_NATIVE_LAYOUT))return 0;
-    {unsigned i;for(i=0;i<s->task.result.count;i++)
-        if(s->task.result.writes[i].offset==li->root_offset&&!(caps&BW_CAP_ROOT_WRITE))return 0;}
+    {unsigned i;for(i=0;i<s->task.result.count;i++) {
+        const struct bw_span *w=&s->task.result.writes[i];
+        if(li->root_capacity&&w->offset==li->root_offset&&!(caps&BW_CAP_ROOT_WRITE))return 0;
+        if(li->update_mode==BW_UPDATE_INITRAMFS_STAGE&&w->offset==li->kernel_offset&&
+           !(caps&BW_CAP_KERNEL_WRITE))return 0;
+    }}
     return s->task.result.kind!=BW_UBOOT||(caps&(BW_CAP_SERIAL_RESCUE|BW_CAP_BOOT_CONTAINER))==(BW_CAP_SERIAL_RESCUE|BW_CAP_BOOT_CONTAINER);
 }
 static void env_state(struct server *s,struct output *o) {
@@ -56,7 +60,7 @@ static void env_state(struct server *s,struct output *o) {
 }
 static void state(struct server *s,int fd,int code) {
     static const char *states[]={"idle","receiving","validating","ready","queued","writing","success","failed","cancelled"};
-    static const char *layouts[]={"f7005"};
+    static const char *layouts[]={"f7005","sg350h"};
     struct output o;unsigned i;const struct bw_layout_info *li;bw_zero(&o,sizeof(o));
     /* Report the board selected at runtime from the layout table. */
     li=bw_layout_info(s->task.layout);
@@ -65,7 +69,7 @@ static void state(struct server *s,int fd,int code) {
     append(&o,"\",\"model\":\"");append(&o,li?li->model:BW_BOARD_F7005);
     append(&o,"\",\"mode\":\"native\",\"notice\":\"");
     if(!s->base_known)
-        append(&o,"U-Boot 指纹不在已知白名单（N19/N22），继续刷机有风险，请自行判断");
+        append(&o,"U-Boot 指纹不在已知白名单，继续刷机有风险，请自行判断");
     append(&o,"\",\"fingerprint_known\":");
     append(&o,s->base_known?"true":"false");
     append(&o,",\"base\":\"");append(&o,s->task.base);append(&o,"\",\"layout\":\"");append(&o,layouts[s->task.layout]);
@@ -161,10 +165,9 @@ int bw_serve(struct bw_platform *p) {
     if(!p||!p->listen||!p->accept||!p->recv||!p->send||!p->close||!p->poll||!p->milliseconds||!p->nand.read||
        !p->nand.is_bad||!p->nand.erase||!p->nand.write_page||!p->scratch||p->scratch_capacity<BW_ERASE_SIZE)return -1;
     bw_zero(&s,sizeof(s));s.p=p;s.phase="idle";
-    /* The layout is selected by the adapter probe: the F7005 stores no
+    /* The layout is selected by the adapter probe: neither board stores a
      * partition DTB on flash, so the build's table entry is authoritative.
      * Anything outside the compiled table fails closed. */
-    if(p->layout!=BW_LAYOUT_F7005)return -1;
     li=bw_layout_info(p->layout);
     if(!li||!li->base_sha256[0])return -1;
     /* Installed fingerprint comes from fixed ECC reads, never from HTTP input. */
@@ -183,8 +186,8 @@ int bw_serve(struct bw_platform *p) {
     /* The F7005 env is a standard CRC block at 0x280000 without envver. It is
      * parsed read-only for display and never repaired. */
     {char env_error[BW_ERROR_SIZE];env_error[0]=0;
-     s.env_known=!bw_env_check_at(&s.writer,BW_ENV_F7005_OFFSET,p->scratch,
-                                  p->scratch_capacity,&s.env,0,env_error);}
+     s.env_known=!bw_env_check_at(&s.writer,li->env_offset,li->env_size,p->scratch,
+                                  p->scratch_capacity,&s.env,li->env_require_envver,env_error);}
     if(p->listen(p->context,0xc0a80901u,80))return -1;
     bw_set_poll(watchdog,&s);
     for(;;) {

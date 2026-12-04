@@ -19,10 +19,16 @@ struct region {uint32_t offset,size;};
  * stock parameter tags below 0x700000. Nothing there is writable through a
  * package. New models can extend this table. */
 static unsigned protected_regions(uint32_t layout,struct region r[4]) {
-    (void)layout;
+    if(layout==BW_LAYOUT_SG350H) {
+        r[0].offset=0;r[0].size=0x200000;              /* boot + env */
+        r[1].offset=0x4200000;r[1].size=0xa00000;      /* others + tags */
+        r[2].offset=0xff00000;r[2].size=0x100000;      /* GN25L95_datas */
+        return 3;
+    }
     r[0].offset=0;r[0].size=0x700000;
     return 1;
 }
+
 static int protected_hash(const struct bw_port *p,uint32_t layout,uint8_t *scratch,char out[4][65]) {
     struct region r[4];unsigned i,count=protected_regions(layout,r);
     for(i=0;i<count;i++)if(hash_flash(p,r[i].offset,r[i].size,scratch,out[i]))return -1;
@@ -78,8 +84,12 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
     /* ALL images must fit the available GOOD blocks before ANY erase. */
     for(i=0;i<r.count;i++) {
         const struct bw_span *s=&r.writes[i];uint32_t off,available=0;
-        if(s->offset==li->root_offset&&!(p->capabilities&BW_CAP_ROOT_WRITE))
+        if(li->root_capacity&&s->offset==li->root_offset&&!(p->capabilities&BW_CAP_ROOT_WRITE))
             return bw_fail(error,"root partition writes are disabled for this phase");
+        /* FULL mode's kernel span is covered by BW_CAP_ROOT_WRITE. */
+        if(li->update_mode==BW_UPDATE_INITRAMFS_STAGE&&s->offset==li->kernel_offset&&
+           !(p->capabilities&BW_CAP_KERNEL_WRITE))
+            return bw_fail(error,"kernel1 writes are disabled for this phase");
         if(!allowed(s,s->offset,s->capacity,li))return bw_fail(error,"protected/overflowing target rejected");
         for(off=s->offset;off<s->offset+s->capacity;off+=BW_ERASE_SIZE) {
             int b;kick(p);b=p->is_bad(p->context,off);

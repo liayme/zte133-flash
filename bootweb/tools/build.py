@@ -27,6 +27,8 @@ def main():
                    else ROOT / ".build/toolchain/zig-x86_64-linux-0.14.1/zig")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", type=Path, default=default_zig)
+    parser.add_argument("--board", choices=("f7005", "sg350h"), default="f7005",
+                        help="select native adapter constants/output name")
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--test-core", action="store_true", help="also build isolated synthetic-NAND test DLL")
     parser.add_argument("--test-net", action="store_true", help="also build the in-memory Ethernet/TCP test DLL")
@@ -43,6 +45,9 @@ def main():
     parser.add_argument("--f7005-base", metavar="SHA256", default="",
                         help="expected SHA256 of the F7005 read-only 0x0..0x20000 block. "
                              "Empty logs the measured value and fails closed")
+    parser.add_argument("--sg350h-base", metavar="SHA256", default="",
+                        help="expected SHA256 of the SG350H boot 0x0..0x20000 block. "
+                             "Empty logs the measured value and fails closed")
     parser.add_argument("--f7005-write-test", action="store_true",
                         help="ALSO enable the F7005 erase/page-write path and run a single-block "
                              "erase/write/verify/erase test inside the kernel window, choosing "
@@ -53,6 +58,8 @@ def main():
         args.vendor_ram = True
     if args.f7005_write_test and not args.vendor_ram:
         parser.error("--f7005-write-test requires --vendor-ram")
+    if args.f7005_write_test and args.board != "f7005":
+        parser.error("--f7005-write-test is F7005-only")
     zig = args.zig.resolve()
     if not zig.is_file():
         parser.error("provide --zig; no compiler was found")
@@ -62,15 +69,18 @@ def main():
              "-I" + str(ROOT / "include"), "-I" + str(ROOT / "src"), "-I" + str(build)]
     suffix = ".dll" if sys.platform == "win32" else ".so"
     fake_f7005 = hashlib.sha256(b"B" * 0x20000).hexdigest()
+    fake_sg350h = hashlib.sha256(b"S" * 0x20000).hexdigest()
     host_flags = [*flags, *(["-fsanitize=undefined", "-fsanitize-trap=undefined"] if args.ubsan else [])]
     command = [str(zig), "cc", *host_flags, *map(str, SOURCES), "-shared"]
     if sys.platform != "win32":
         command += ["-fPIC"]
     subprocess.run([*command, '-DBW_BASE_F7005="' + args.f7005_base + '"',
+                    '-DBW_BASE_SG350H="' + args.sg350h_base + '"',
                     "-o", str(build / ("bootweb" + suffix))], check=True)
     if args.test_core:
         subprocess.run([*command, '-DBW_TEST_BASE="' + fake_f7005 + '"',
-                        '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"', "-o",
+                        '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"',
+                        '-DBW_TEST_BASE_SG350H="' + fake_sg350h + '"', "-o",
                         str(build / ("bootweb-test" + suffix))], check=True)
     if not args.host_only or args.test_service:
         html = (ROOT / "web/index.html").read_bytes()
@@ -83,6 +93,7 @@ def main():
         subprocess.run([*command, str(ROOT / "src/service.c"),
                         '-DBW_TEST_BASE="' + fake_f7005 + '"',
                         '-DBW_TEST_BASE_F7005="' + fake_f7005 + '"',
+                        '-DBW_TEST_BASE_SG350H="' + fake_sg350h + '"',
                         "-o", str(build / ("bootweb-service-test" + suffix))], check=True)
     if not args.host_only or args.test_net:
         lwip = args.lwip_dir.resolve()
@@ -95,21 +106,25 @@ def main():
                         str(ROOT / "src/hash.c"), "-shared", *([] if sys.platform == "win32" else ["-fPIC"]),
                         "-o", str(build / ("bootweb-net-test" + suffix))], check=True)
     if not args.host_only:
+        prefix = "bootweb-sg350h" if args.board == "sg350h" else "bootweb"
         if args.vendor_ram:
             define = ["-DBW_VENDOR_RAM_ENABLE=1",
-                      '-DBW_BASE_F7005="' + args.f7005_base + '"']
+                      '-DBW_BASE_F7005="' + args.f7005_base + '"',
+                      '-DBW_BASE_SG350H="' + args.sg350h_base + '"']
+            if args.board == "sg350h":
+                define.append("-DBW_SG350H=1")
             if args.vendor_write:
                 define.append("-DBW_VENDOR_WRITE_ENABLE=1")
-                name = "bootweb-write"
+                name = prefix + "-write"
             else:
-                name = "bootweb-ram"
+                name = prefix + "-ram"
             if args.f7005_write_test:
                 define.append("-DBW_F7005_WRITE_TEST=1")
                 name += "-wtest"
             attach = [str(ROOT / "adapter/vendor_ram.c"), *define]
         else:
             attach = [str(ROOT / "adapter/vendor_unverified.c")]
-            name = "bootweb-unadapted"
+            name = prefix + "-unadapted"
         elf = build / (name + ".elf")
         link = ["-Wl,-T," + str(ROOT / "adapter/standalone.ld"), "-Wl,-e,bootweb_standalone"]
         subprocess.run([str(zig), "cc", *flags, "-target", "aarch64-freestanding-none",

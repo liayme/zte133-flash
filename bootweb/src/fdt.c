@@ -263,15 +263,23 @@ int bw_fit_dtb(const uint8_t *data,size_t length,const uint8_t **out,size_t *out
     if(!hit)return bw_fail(error,"FIT carries no flat_dt image");
     return 0;
 }
+/* SG350H stage 1 only writes kernel1; the FIT flat_dt compatible is the board
+ * gate. The full 7-partition/mtd-concat validator belongs to direct-UBI mode. */
+static int sg350h(struct tree *t,char *error) {
+    struct query q;
+    if(get(t,"","compatible",&q)||!q.found||!string_list(q.value,q.size,BW_FDT_SG350H))
+        return bw_fail(error,"wrong FDT board");
+    return 0;
+}
 int bw_fdt_layout(const uint8_t *data,size_t length,uint32_t layout,char *error) {
-    /* Only the F7005 table exists today. The FDT only validates the DTB that is
-     * about to be written; it never selects the layout. New models add their
-     * validator here next to f7005(). */
+    /* The FDT only validates the DTB that is about to be written; it never
+     * selects the layout. New models add their validator here. */
     struct tree t;
     if(layout>=BW_LAYOUT_COUNT)
         return bw_fail(error,"unsupported partition layout id");
     if(open_tree(&t,data,length))
         return bw_fail(error,"invalid/ambiguous FDT partition tree");
+    if(layout==BW_LAYOUT_SG350H)return sg350h(&t,error);
     return f7005(&t,error);
 }
 int bw_fdt_detect(const uint8_t *data,size_t length,uint32_t *layout) {
