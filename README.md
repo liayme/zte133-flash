@@ -20,9 +20,10 @@ zte133-openwrt/     OpenWrt 源码（独立 git 仓库，origin=codeup）
 out/                本次构建产物（固件、bootweb 程序与刷机包）
 docs/               刷机教程、评审与任务文档
 flash-script/       bootstrap / TTL 兜底脚本
-  f7005_menu.py     一次性 bootstrap 菜单（telnet/SSH，自动区分 5/6 分区）
-  f7005_env.py      U-Boot env 读写工具
-  f7005_mtdrw.py    telnet/SSH + mtdrw 底层工具（bootstrap / 兜底）
+  bootweb_menu.py   一次性 bootstrap 菜单（多机型；telnet/SSH）
+  bootweb_env.py    U-Boot env 读写工具（--board）
+  bootweb_mtdrw.py  telnet/SSH + mtdrw 底层工具（bootstrap / 兜底）
+  boards.py         机型表（F7005MV3 / SG350H，新增机型只改这里）
   zteonu_telnet.py  开启/固化 telnet（设备未开启 telnet 时用）
   aes_ecb.py        纯 Python AES-ECB，供 zteonu_telnet.py 使用
   tftp_server.py    极简 TFTP 服务端（U-Boot tftpboot 用）
@@ -195,45 +196,56 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 
 如果脚本运行在受限沙箱中，设备回连主机的 HTTP 端口会被拦截。此时请把 `flash-script` 放到普通终端执行，或授予非沙箱权限。
 
-## 一次性 bootstrap：安装 bootweb（原厂 / OpenWrt 5/6 分区）
+## 一次性 bootstrap：安装 bootweb（多机型）
 
 设备已装 bootweb 且 `bootcmd` 正确时跳过本节，直接走上面的 bootweb 网页刷机。
 本流程需要 telnet（原厂）或 SSH（OpenWrt），bootweb 不能安装自己。
 
 ```bash
 cd flash-script
-python3 f7005_menu.py
+python3 bootweb_menu.py                 # 交互选择机型与连接方式
+python3 bootweb_menu.py --board sg350h  # 直接指定机型
 ```
 
-启动先选 `[1] 原厂 telnet` 或 `[2] OpenWrt SSH`，第 1 步自动检测：
+机型差异集中在 [boards.py](file:///home/doctor/code/zte133-flash/flash-script/boards.py)：新增机型时增加一条 `Board`，菜单、env 工具和偏移都会跟着使用。
+
+| 机型 | bootweb 位置 | 安装通道 | env 写入 |
+| --- | --- | --- | --- |
+| F7005MV3 | `others` 尾部 `0x4C0000` | 原厂 telnet / OpenWrt SSH；有 `whole flash` 按绝对偏移，5 分区走 kexec | Linux 写 env 块 |
+| SG350H | `others` 尾部 `0x47C0000`（分区内 `0x5C0000`） | 原厂 telnet（`admin` 登录后 `su root`），按分区节点写 | U-Boot 控制台 `setenv`/`saveenv` |
+
+启动先选机型，再选 `[1] 原厂 telnet` 或 `[2] OpenWrt SSH`，第 1 步自动检测：
 
 - 原厂 / 旧 OpenWrt 6 分区（有可写 `whole flash`）：进入下面的安装步骤；
 - OpenWrt 5 分区（无 `whole flash`，当前仓库 DTS 新编固件属于这一类）：使用 `kexec-kit/Image-diag` 临时启动 7.3.6 内核，忽略 DTB 的 `read-only`，由 initramfs 写入 bootweb/env；**不需要升级到 6 分区**。诊断内核只用于安装流程，不能作为日常固件。
+- SG350H：直接通过 `others` 分区节点写入，第 4 步生成 U-Boot `setenv`/`saveenv` 命令（保存到 `work/sg350h-uboot-env.txt`），重启后打断 autoboot 执行。
 
 | 步骤 | 内容 | 说明 |
 | --- | --- | --- |
-| 1 | 自检 / 巡检 | 检查本地镜像、`/proc/mtd`、`whole flash`、5/6 分区、others 尾部、U-Boot 指纹 |
-| 2 | 备份 env / 指纹 | 备份到 `back/env.orig.<时间>.bin`，计算 u-boot 3 MiB 指纹；选择 `1`（已有全片备份）或 `2`（接受风险） |
-| 3 | 写 bootweb | 6 分区擦 `0x4C0000` 起 256 KiB 后写入；5 分区走 kexec，同时写 bootweb 和 env，并回读校验 |
-| 4 | 写 env 引导参数 | 6 分区写 `bootcmd`（bootweb-first + kernel + `zxboot` 兜底）与 `bootweb` 变量；5 分区已由第 3 步完成 |
+| 1 | 自检 / 巡检 | 检查本地镜像、`/proc/mtd`、机型是否匹配、bootweb 区、U-Boot 指纹 |
+| 2 | 备份 env / 指纹 | F7005 备份 env 二进制块；SG350H 备份 `printenv` 文本；计算 u-boot 指纹；选择 `1`（已有全片备份）或 `2`（接受风险） |
+| 3 | 写 bootweb | F7005：6 分区擦 `0x4C0000` 起 256 KiB，5 分区走 kexec；SG350H：擦 `others` 内 `0x5C0000` 起 256 KiB；均回读校验 |
+| 4 | 写 env 引导参数 | F7005 写 `bootcmd`/`bootweb`；SG350H 生成 `bootweb`/`bootkernel`/`bootcmd`/`saveenv` 命令 |
 | 5 | 重启进 bootweb | 设备重启、LAN 灯亮起时按住 Reset 3-4 秒；电脑设 `192.168.9.2/24`，等待 `192.168.9.1:80` |
 
 注意事项：
 
 - bootweb 镜像绑定本机 U-Boot 指纹（flash `0x0..0x20000` 的 SHA256）；不一致时第 1 步报 `MISMATCH`，需按本机指纹重新编译。
-- OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；OpenWrt 5 分区（当前 DTS 新编固件、旧 1.4.0）没有该节点，改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
-- bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂；原厂和 OpenWrt 6 分区使用同一份 `bootcmd`。
+- F7005 的 OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；5 分区改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
+- SG350H 原厂默认关闭 telnet，先在 Web 后台启用（参考 [docs/SG350H-开启telnet.md](file:///home/doctor/code/zte133-flash/docs/SG350H-开启telnet.md)）；脚本用 `admin` 登录后自动 `su root`。`others` 节点若不可写，请改用 U-Boot 控制台 + TFTP。
+- bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂。
 - 第 5 步检测 `192.168.9.1:80` 需要本机同时有 `192.168.9.x` 地址；没有则设好 IP 后用浏览器打开 `http://192.168.9.1` 验证。
 - OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；没有密钥时菜单会交互提示密码（`sshpass` 或 OpenSSH askpass），也支持 `export F7005_SSH_PASS=...`，不会把密码写进脚本。
-- env 是单副本，写坏只能 TTL；失败兜底仍是 TTL + TFTP initramfs，见教程第三至六章。
+- env 写坏只能 TTL；失败兜底仍是 TTL + TFTP initramfs，见教程第三至六章。
 
 ## 命令行工具
 
-### f7005_menu.py
+### bootweb_menu.py
 
-一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH，自动区分 5/6 分区。
-旧的 kernel2 / 40 MiB initramfs 步骤已移除。5 分区在第 3 步自动调用
-`f7005_kexec.py`，同时写 bootweb 和 env。
+多机型一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH。机型由
+`--board` 指定或交互选择；F7005 自动区分 5/6 分区，5 分区在第 3 步调用
+`f7005_kexec.py` 同时写 bootweb 和 env。SG350H 通过 `others` 分区节点写入，
+env 命令保存到 `work/sg350h-uboot-env.txt`。
 
 ### f7005_kexec.py
 
@@ -245,34 +257,36 @@ OpenWrt 5 分区专用：读取当前 env，生成未压缩 initramfs，上传
 `initramfs-5p.cpio` 由 Python + `cpio` 在运行时生成。
 完整原理、依赖和构建命令见 [kexec-kit/README.md](file:///home/doctor/code/zte133-flash/flash-script/kexec-kit/README.md)。
 
-### f7005_mtdrw.py
+### bootweb_mtdrw.py
 
 只做连接通道能可靠完成的事，所有写操作都需要 `--i-have-ttl`。
 
 ```bash
-python3 f7005_mtdrw.py probe
-python3 f7005_mtdrw.py --transport ssh probe          # OpenWrt
-python3 f7005_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
-python3 f7005_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
-python3 f7005_mtdrw.py write 0x4C0000 /tmp/bootweb.img \
+python3 bootweb_mtdrw.py probe
+python3 bootweb_mtdrw.py --transport ssh probe          # OpenWrt
+python3 bootweb_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
+python3 bootweb_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
+python3 bootweb_mtdrw.py write 0x4C0000 /tmp/bootweb.img \
     --len 136384 --erase --i-have-ttl
-python3 f7005_mtdrw.py read 0x4C0000 0x40000
+python3 bootweb_mtdrw.py read 0x4C0000 0x40000
 ```
 
-所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。当前 5 节点 DTB 没有 `whole flash`，这些绝对偏移命令只适用于原厂或旧 6 分区固件；5 分区请走 `f7005_menu.py` 的 kexec 分支。
+所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。当前 5 节点 DTB 没有 `whole flash`，这些绝对偏移命令只适用于原厂或旧 6 分区固件；5 分区请走 `bootweb_menu.py` 的 kexec 分支，SG350H 请走 `bootweb_menu.py --board sg350h`。
 
-### f7005_env.py
+### bootweb_env.py
 
 ```bash
-python3 f7005_env.py show                  # 解析并校验 env
-python3 f7005_env.py --transport ssh show  # OpenWrt
-python3 f7005_env.py backup                # 备份到 back/
-python3 f7005_env.py set-bootcmd           # 预览默认 bootcmd
-python3 f7005_env.py set-bootcmd --write --i-have-ttl
-python3 f7005_env.py restore back/env.orig.<时间>.bin --write --i-have-ttl
+python3 bootweb_env.py show                  # 解析并校验 env（默认 F7005）
+python3 bootweb_env.py --board sg350h show   # SG350H（只读，env 由 U-Boot 写）
+python3 bootweb_env.py --transport ssh show  # OpenWrt
+python3 bootweb_env.py backup                # 备份到 back/
+python3 bootweb_env.py set-bootcmd           # 预览默认 bootcmd
+python3 bootweb_env.py set-bootcmd --write --i-have-ttl
+python3 bootweb_env.py restore back/env.orig.<时间>.bin --write --i-have-ttl
 ```
 
-写操作会先备份当前 env，写完回读 md5 和 bootcmd。
+写操作会先备份当前 env，写完回读 md5 和 bootcmd。SG350H 的 env 由
+`bootweb_menu.py` 生成 `setenv`/`saveenv` 命令，不在 Linux 侧整块擦写。
 
 ### mtdrw
 
@@ -289,7 +303,7 @@ mtdrw <erase|write|read|info> <dev> [off] [len] [file]
 | 阶段 | 回退方式 |
 | --- | --- |
 | 写 bootweb 后、写 bootcmd 前 | 重启仍走原 bootcmd；bootweb 区可再次覆盖 |
-| 写 bootcmd 后、bootweb 刷机前 | `f7005_env.py restore back/env.orig.*.bin --write --i-have-ttl`，或 `set-bootcmd --value zxboot` |
+| 写 bootcmd 后、bootweb 刷机前 | `bootweb_env.py restore back/env.orig.*.bin --write --i-have-ttl`，或 `set-bootcmd --value zxboot`；SG350H 在 U-Boot 用 `setenv bootcmd zxboot; saveenv` |
 | bootweb 写入 root/kernel 之后 | TTL/编程器 + 原厂全片备份 |
 
 脚本只备份 env 和计算 u-boot 指纹，**不自动做 256 MiB 全片备份**。如 initramfs 的 SSH 可用，可在刷机前拉取：

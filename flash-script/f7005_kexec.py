@@ -14,10 +14,10 @@ import shutil
 import time
 from pathlib import Path
 
-from f7005_env import (
+from bootweb_env import (
     BOOTCMD_BOOTSTRAP, BOOTWEB_VAR, build_env, read_env_block,
 )
-from f7005_mtdrw import BACK, STAGE, WORK, upload
+from bootweb_mtdrw import BACK, STAGE, WORK, upload
 
 BASE = Path(__file__).resolve().parent
 KIT = BASE / "kexec-kit"

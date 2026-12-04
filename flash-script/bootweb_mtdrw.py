@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-F7005MV3 telnet + mtdrw 简单工具
+bootweb bootstrap 的 telnet/SSH + mtdrw 底层工具
+
+机型差异由 boards.Board 提供；本模块只负责连接、传输、分区解析和读写。
 
 它只做 telnet 能可靠做到的事：
   probe              查看分区 / 偏移 / 空间
@@ -12,20 +14,20 @@ F7005MV3 telnet + mtdrw 简单工具
 
 MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
   * 绝对偏移操作需要 `whole flash`（0x10000000）节点可写；
-  * 没有 whole flash 的旧 1.4.0 5 分区，改用 `f7005_menu.py` 的 kexec
+  * 没有 whole flash 的旧 1.4.0 5 分区，改用 `bootweb_menu.py` 的 kexec
     诊断内核路径（`f7005_kexec.py`），不要直接擦写 mtd0/mtd1。
 
 它不会：
-  * 改 U-Boot 环境变量（bootcmd / mtdparts）——用 f7005_env.py；
+  * 改 U-Boot 环境变量（bootcmd / mtdparts）——用 bootweb_env.py；
   * 执行 sysupgrade / 建 UBI——日常刷机由用户在 bootweb 网页上传；
   * 自动备份——请先自行备份，或按评审文档用 dd+mtdrw 拉回。
 
 所有写操作必须 --i-have-ttl 并输入 YES。失败后只能 TTL 救砖。
 
 示例：
-  python3 f7005_mtdrw.py probe
-  python3 f7005_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
-  python3 f7005_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
+  python3 bootweb_mtdrw.py probe
+  python3 bootweb_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
+  python3 bootweb_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
 """
 
 import argparse
@@ -57,7 +59,7 @@ def ensure_env_file():
         return
     try:
         ENV_FILE.write_text(
-            "# F7005MV3 刷机脚本本地配置（已被 .gitignore 忽略）\n"
+            "# bootweb 刷机脚本本地配置（已被 .gitignore 忽略）\n"
             f"F7005_HOST={DEV}\n"
             "F7005_SSH_PORT=22\n"
             "F7005_SSH_USER=root\n"
@@ -118,10 +120,11 @@ IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 class Telnet:
     name = "telnet"
 
-    def __init__(self, host=DEV, port=23):
+    def __init__(self, host=DEV, port=23, board=None):
         self.s = socket.create_connection((host, port), timeout=10)
         self.s.settimeout(1.0)
         self.n = 0
+        self.board = board
 
     def _neg(self, d):
         out = bytearray()
@@ -166,12 +169,25 @@ class Telnet:
                 break
         return text
 
-    def login(self):
-        self._read("ogin:", 5)
-        self.s.sendall(b"root\n")
-        self._read("assword", 5)
-        self.s.sendall((PASS + "\n").encode())
-        self._read("#", 3)
+    def login(self, board=None):
+        """按机型登录。SG350H 先用厂商账号登录，再 su root 才能写 MTD。"""
+        board = board or self.board
+        user = getattr(board, "telnet_user", None) or "root"
+        password = getattr(board, "telnet_pass", None) or PASS
+        su_pass = getattr(board, "telnet_su_pass", "") if board else ""
+        self._read("ogin:", 6)
+        self.s.sendall((user + "\n").encode())
+        self._read("assword", 6)
+        self.s.sendall((password + "\n").encode())
+        if su_pass:
+            self._read("#", 3)
+            self.s.sendall(b"\nsu root\n")
+            self._read("assword", 6)
+            self.s.sendall((su_pass + "\n").encode())
+        self._read("#", 4)
+        uid = self.run("id -u", 20).strip().splitlines()[-1:]
+        if uid and uid[0].strip() != "0":
+            raise RuntimeError(f"登录后不是 root（id -u={uid[0].strip()!r}）")
 
     def run(self, cmd, timeout=60):
         self.n += 1
@@ -310,11 +326,11 @@ class Ssh:
             self.askpass = None
 
 
-def connect(kind="telnet", host=DEV, ssh_port=None, ssh_user="root"):
+def connect(kind="telnet", host=DEV, ssh_port=None, ssh_user="root", board=None):
     if kind == "ssh":
         port = ssh_port or int(os.environ.get("F7005_SSH_PORT", "22"))
         return Ssh(host, port, ssh_user or os.environ.get("F7005_SSH_USER", "root"))
-    return Telnet(host, int(os.environ.get("F7005_TELNET_PORT", "23")))
+    return Telnet(host, int(os.environ.get("F7005_TELNET_PORT", "23")), board=board)
 
 
 def port_free(p):
@@ -575,8 +591,51 @@ def write_range(t, off, remote, length, erase_first, dev="/dev/mtd0", workdir="/
     return got
 
 
+def have_cmd(t, name):
+    out = t.run(f"command -v {name} 2>/dev/null || which {name} 2>/dev/null", 20)
+    return bool(out.strip())
+
+
+def write_partition(t, dev, rel, length, remote, erase_len, workdir="/tmp"):
+    """按分区内偏移写 bootweb；优先设备自带 mtd_debug，否则用已上传的 mtdrw。"""
+    if have_cmd(t, "mtd_debug"):
+        erase = f"mtd_debug erase {dev} {rel:#x} {erase_len:#x}"
+        write = f"mtd_debug write {dev} {rel:#x} {length} {remote}"
+        read = f"mtd_debug read {dev} {rel:#x} {erase_len:#x} {workdir}/bw.chk"
+    else:
+        erase = f"/tmp/mtdrw erase {dev} {rel:#x} {erase_len:#x}"
+        write = f"/tmp/mtdrw write {dev} {rel:#x} {length} {remote}"
+        read = f"/tmp/mtdrw read {dev} {rel:#x} {erase_len:#x} {workdir}/bw.chk"
+    out = t.run(f"{erase}; {write}; {read}; "
+                f"md5sum {workdir}/bw.chk; rm -f {workdir}/bw.chk", 600)
+    low = out.lower()
+    if "error" in low or "failed" in low:
+        raise RuntimeError(out)
+    return out
+
+
+def _read_file_cmd(t, dev, off, length, remote):
+    if have_cmd(t, "mtd_debug"):
+        return f"mtd_debug read {dev} {off:#x} {length:#x} {remote}"
+    return f"/tmp/mtdrw read {dev} {off:#x} {length:#x} {remote}"
+
+
+def read_md5(t, dev, off, length, workdir="/tmp"):
+    out = t.run(f"{_read_file_cmd(t, dev, off, length, workdir + '/rd.bin')}; "
+                f"md5sum {workdir}/rd.bin; rm -f {workdir}/rd.bin", 180)
+    m = re.search(r"(?m)^([0-9a-f]{32})\s", out)
+    return m.group(1) if m else ""
+
+
+def read_sha256(t, dev, off, length, workdir="/tmp"):
+    out = t.run(f"{_read_file_cmd(t, dev, off, length, workdir + '/rd.bin')}; "
+                f"sha256sum {workdir}/rd.bin; rm -f {workdir}/rd.bin", 180)
+    m = re.search(r"(?m)^([0-9a-f]{64})\s", out)
+    return m.group(1) if m else ""
+
+
 def main():
-    ap = argparse.ArgumentParser(description="F7005MV3 telnet/ssh + mtdrw 简单工具")
+    ap = argparse.ArgumentParser(description="bootweb bootstrap telnet/ssh + mtdrw 工具")
     ap.add_argument("--transport", choices=["telnet", "ssh"],
                     default=os.environ.get("F7005_TRANSPORT", "telnet"))
     ap.add_argument("--host", default=os.environ.get("F7005_HOST", DEV))

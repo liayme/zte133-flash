@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-F7005MV3 U-Boot 环境变量小工具
+bootweb U-Boot 环境变量小工具（多机型）
 
 只改整片偏移 0x280000 的 128KiB 环境块（优先 whole flash，其次 u-boot 节点），格式已按实机确认：
   [0:4]   CRC32（小端）
   [4:]    key=value\\0 串，双 \\0 结束，其余补 0x00，共 0x1FFFC 字节
 
-用法：
-  python3 f7005_env.py show
-  python3 f7005_env.py backup
-  python3 f7005_env.py set-bootcmd                 # 只预览，不写
-  python3 f7005_env.py set-bootcmd --write --i-have-ttl
-  python3 f7005_env.py set-bootcmd --bootstrap --write --i-have-ttl   # 带 zxboot 兜底
-  python3 f7005_env.py set-bootcmd --value '...' --write --i-have-ttl
-  python3 f7005_env.py restore back/env.orig.bin --write --i-have-ttl
+用法（--board 可选 f7005mv3 / sg350h，默认 f7005mv3）：
+  python3 bootweb_env.py show
+  python3 bootweb_env.py backup
+  python3 bootweb_env.py set-bootcmd                 # 只预览，不写
+  python3 bootweb_env.py set-bootcmd --write --i-have-ttl
+  python3 bootweb_env.py set-bootcmd --bootstrap --write --i-have-ttl   # 带 zxboot 兜底
+  python3 bootweb_env.py set-bootcmd --value '...' --write --i-have-ttl
+  python3 bootweb_env.py restore back/env.orig.bin --write --i-have-ttl
+
+SG350H 的 env 由 U-Boot setenv/saveenv 写入，本工具只支持读取/预览；
+写 env 请用 bootweb_menu.py 生成命令。
 
 写操作会先备份原块到 back/env.orig.<时间>.bin，写完回读校验 md5 和 bootcmd。
 """
@@ -28,12 +31,13 @@ import time
 import zlib
 from pathlib import Path
 
-from f7005_mtdrw import (
+from bootweb_mtdrw import (
     DEV, STAGE, BACK, connect, ensure_mtdrw, find_mtd, md5, mtd_offset,
     mtd_writable, need_ttl, start_http, upload, whole_flash,
 )
+from boards import F7005MV3, BOARDS, resolve
 
-ENV_OFF = 0x280000
+ENV_OFF = 0x280000      # F7005 默认值，保留给 f7005_kexec 等旧调用
 ENV_SIZE = 0x20000
 DATA_SIZE = ENV_SIZE - 4
 
@@ -112,50 +116,55 @@ def build_env(pairs, endian="<"):
     return struct.pack(endian + "I", crc) + data
 
 
-def resolve_env_dev(t, for_write=False):
-    """env 位于整片偏移 0x280000：优先 whole flash，其次 u-boot 节点。"""
+def resolve_env_dev(t, board=F7005MV3, for_write=False):
+    """env 位于整片偏移 board.env_off：优先 whole flash，其次 u-boot 节点。"""
+    if board.env_mode != "linux":
+        sys.exit(f"{board.name} 的 env 由 U-Boot 写入，请用 setenv/saveenv")
     whole = whole_flash(t)
     if whole:
         if for_write and not mtd_writable(t, whole["dev"]):
             sys.exit(f"{whole['dev']} 不可写：写 env 需要 whole flash 有 MTD_WRITEABLE")
-        return whole["dev"], ENV_OFF
+        return whole["dev"], board.env_off
     ub = find_mtd(t, "u-boot")
     if not ub:
         sys.exit("找不到 whole flash 或 u-boot MTD 节点，无法定位 env")
     base = mtd_offset(t, ub["dev"])
-    if base is None or not (base <= ENV_OFF and ENV_OFF + ENV_SIZE <= base + ub["size"]):
-        sys.exit(f"u-boot 节点不覆盖 env 偏移 0x{ENV_OFF:x}")
+    if base is None or not (base <= board.env_off and
+                            board.env_off + board.env_size <= base + ub["size"]):
+        sys.exit(f"u-boot 节点不覆盖 env 偏移 0x{board.env_off:x}")
     if for_write and not mtd_writable(t, ub["dev"]):
         sys.exit(f"{ub['dev']} 不可写：u-boot 分区只读，写 env 请用 U-Boot 控制台")
-    return ub["dev"], ENV_OFF - base
+    return ub["dev"], board.env_off - base
 
 
-def read_env_block(t):
-    dev, off = resolve_env_dev(t)
-    out = t.run(f"/tmp/mtdrw read {dev} {off:#x} {ENV_SIZE:#x} /tmp/env.bin", 60)
+def read_env_block(t, board=F7005MV3):
+    dev, off = resolve_env_dev(t, board)
+    size = board.env_size
+    out = t.run(f"/tmp/mtdrw read {dev} {off:#x} {size:#x} /tmp/env.bin", 60)
     if "read" not in out.lower():
         raise RuntimeError(out)
     dump = t.run("hexdump -C /tmp/env.bin", 180)
     blob = parse_hexdump(dump)
-    if len(blob) != ENV_SIZE or "|" not in dump:
+    if len(blob) != size or "|" not in dump:
         dump = t.run("od -v -An -tx1 /tmp/env.bin", 180)
         blob = parse_od(dump)
-    if len(blob) != ENV_SIZE:
-        raise RuntimeError(f"env 读取不完整（{len(blob)}/{ENV_SIZE} 字节）")
+    if len(blob) != size:
+        raise RuntimeError(f"env 读取不完整（{len(blob)}/{size} 字节）")
     pairs, endian = split_env(blob)
     return blob, pairs, endian
 
 
-def write_env_block(t, ip, port, blob):
-    dev, off = resolve_env_dev(t, for_write=True)
+def write_env_block(t, ip, port, blob, board=F7005MV3):
+    dev, off = resolve_env_dev(t, board, for_write=True)
+    size = board.env_size
     local = STAGE / "env.new"
     local.parent.mkdir(parents=True, exist_ok=True)
     local.write_bytes(blob)
     upload(t, ip, port, local, "/tmp/env.new")
     out = t.run(
-        f"/tmp/mtdrw erase {dev} {off:#x} {ENV_SIZE:#x}; "
-        f"/tmp/mtdrw write {dev} {off:#x} {ENV_SIZE:#x} /tmp/env.new; "
-        f"/tmp/mtdrw read {dev} {off:#x} {ENV_SIZE:#x} /tmp/env.chk; "
+        f"/tmp/mtdrw erase {dev} {off:#x} {size:#x}; "
+        f"/tmp/mtdrw write {dev} {off:#x} {size:#x} /tmp/env.new; "
+        f"/tmp/mtdrw read {dev} {off:#x} {size:#x} /tmp/env.chk; "
         f"md5sum /tmp/env.new /tmp/env.chk", 180)
     h = md5(local)
     if out.count(h) < 2:
@@ -164,11 +173,14 @@ def write_env_block(t, ip, port, blob):
 
 class Dev:
     def __init__(self, need_http=True, transport=None, host=None,
-                 ssh_port=None, ssh_user=None):
+                 ssh_port=None, ssh_user=None, board=F7005MV3):
         kind = transport or os.environ.get("F7005_TRANSPORT", "telnet")
-        host = host or os.environ.get("F7005_HOST", DEV)
-        self.t = connect(kind, host, ssh_port, ssh_user)
-        self.t.login()
+        host = (host or os.environ.get("BOOTWEB_HOST")
+                or (os.environ.get("F7005_HOST") if board.key == "f7005mv3" else None)
+                or board.host)
+        self.board = board
+        self.t = connect(kind, host, ssh_port, ssh_user, board=board)
+        self.t.login(board)
         if need_http:
             self.http, self.ip, self.port = start_http(host)
         else:
@@ -188,13 +200,14 @@ def open_dev(args, need_http):
                transport=getattr(args, "transport", None),
                host=getattr(args, "host", None),
                ssh_port=getattr(args, "ssh_port", None),
-               ssh_user=getattr(args, "ssh_user", "root"))
+               ssh_user=getattr(args, "ssh_user", "root"),
+               board=resolve(getattr(args, "board", None), F7005MV3))
 
 
 def cmd_show(args):
     d = open_dev(args, True)
     try:
-        blob, pairs, endian = read_env_block(d.t)
+        blob, pairs, endian = read_env_block(d.t, d.board)
         print(f"CRC ok, endian={endian}, size={len(blob)}")
         for k, v in pairs:
             print(f"{k.decode('latin1')} = {v.decode('latin1')}")
@@ -205,7 +218,7 @@ def cmd_show(args):
 def cmd_backup(args):
     d = open_dev(args, True)
     try:
-        blob, _, _ = read_env_block(d.t)
+        blob, _, _ = read_env_block(d.t, d.board)
         out = Path(args.out) if args.out else BACK / f"env.orig.{time.strftime('%Y%m%d-%H%M%S')}.bin"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(blob)
@@ -217,8 +230,8 @@ def cmd_backup(args):
 def cmd_set_bootcmd(args):
     d = open_dev(args, True)
     try:
-        blob, pairs, endian = read_env_block(d.t)
-        base = (args.value or DEFAULT_BOOTCMD).rstrip().rstrip(";")
+        blob, pairs, endian = read_env_block(d.t, d.board)
+        base = (args.value or d.board.bootcmd).rstrip().rstrip(";")
         if args.bootstrap and not base.endswith("zxboot"):
             base += "; zxboot"
         new = base.encode()
@@ -226,7 +239,7 @@ def cmd_set_bootcmd(args):
         pairs = [(k, new if k == b"bootcmd" else v) for k, v in pairs]
         if not any(k == b"bootcmd" for k, _ in pairs):
             pairs.append((b"bootcmd", new))
-        web = BOOTWEB_VAR.encode()
+        web = d.board.bootweb_var.encode()
         pairs = [(k, web if k == b"bootweb" else v) for k, v in pairs]
         if not any(k == b"bootweb" for k, _ in pairs):
             pairs.append((b"bootweb", web))
@@ -238,18 +251,18 @@ def cmd_set_bootcmd(args):
         patched = build_env(pairs, endian)
         print("old bootcmd:", old)
         print("new bootcmd:", new.decode())
-        print("bootweb   :", BOOTWEB_VAR)
+        print("bootweb   :", d.board.bootweb_var)
         print(f"new md5={md5_bytes(patched)} crc={patched[:4].hex()} endian={endian}")
         if not args.write:
             print("预览模式，未写入。加 --write --i-have-ttl 才写。")
             return
-        need_ttl(args, f"即将写 U-Boot 环境块 {ENV_OFF:#x}（单副本，写坏需 TTL）")
+        need_ttl(args, f"即将写 U-Boot 环境块 {d.board.env_off:#x}（单副本，写坏需 TTL）")
         bak = BACK / f"env.orig.{time.strftime('%Y%m%d-%H%M%S')}.bin"
         bak.parent.mkdir(parents=True, exist_ok=True)
         bak.write_bytes(blob)
         print(f"原块已备份: {bak} md5={md5(bak)}")
-        write_env_block(d.t, d.ip, d.port, patched)
-        _, after, _ = read_env_block(d.t)
+        write_env_block(d.t, d.ip, d.port, patched, d.board)
+        _, after, _ = read_env_block(d.t, d.board)
         got = next(v.decode("latin1") for k, v in after if k == b"bootcmd")
         if got != new.decode():
             raise RuntimeError("回读 bootcmd 不一致")
@@ -260,16 +273,17 @@ def cmd_set_bootcmd(args):
 
 def cmd_restore(args):
     blob = Path(args.file).read_bytes()
-    if len(blob) != ENV_SIZE:
-        sys.exit(f"文件大小 {len(blob)} != {ENV_SIZE}")
+    size = resolve(getattr(args, "board", None), F7005MV3).env_size
+    if len(blob) != size:
+        sys.exit(f"文件大小 {len(blob)} != {size}")
     split_env(blob)  # 先校验
     d = open_dev(args, True)
     try:
         if not args.write:
             print("预览模式，未写入。加 --write --i-have-ttl 才写。")
             return
-        need_ttl(args, f"即将恢复 U-Boot 环境块 {ENV_OFF:#x}")
-        write_env_block(d.t, d.ip, d.port, blob)
+        need_ttl(args, f"即将恢复 U-Boot 环境块 {d.board.env_off:#x}")
+        write_env_block(d.t, d.ip, d.port, blob, d.board)
         print("恢复并回读校验成功")
     finally:
         d.close()
@@ -281,7 +295,9 @@ def md5_bytes(b):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="F7005MV3 U-Boot 环境变量工具")
+    ap = argparse.ArgumentParser(description="bootweb U-Boot 环境变量工具")
+    ap.add_argument("--board", default=os.environ.get("BOOTWEB_BOARD", "f7005mv3"),
+                    help=f"机型: {', '.join(BOARDS)}（默认 f7005mv3）")
     ap.add_argument("--transport", choices=["telnet", "ssh"],
                     default=os.environ.get("F7005_TRANSPORT", "telnet"))
     ap.add_argument("--host", default=os.environ.get("F7005_HOST", DEV))
