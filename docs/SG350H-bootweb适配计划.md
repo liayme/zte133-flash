@@ -1,7 +1,7 @@
 # SG350H bootweb 适配计划
 
 - 日期：2026-12-04
-- 状态：P0 通过；P1–P4 已完成并实机验证；进入 Stage 1（initramfs 写入 kernel1）
+- 状态：P0 通过；P1–P4 已完成并实机验证；Stage 1（raw `initramfs.itb` 写入 kernel1 并启动）已实机通过
 - 适用机型：STAR SG350H / SG351 / SG350 v1.1（profile `star_sg350h`）
 - 关联文档：`docs/SG350H-可行性评审.md`
 - bootweb 基线：`377bac0 refactor(bootweb): 固化 F7005MV3 并删除 D840N 分支`
@@ -49,7 +49,7 @@ SG350H 采用两阶段刷机：
 | `others` 头部 | `0x0..0x1000` 为原厂 `UpModeInfo`，与尾部候选区不冲突 |
 | kernel1 坏块 | 存在坏块 `0x2600000`；`nand read/write` 自动跳过，`erase.spread` 擦够 good block；2 MiB 备份/写入/恢复通过，原数据 CRC `5ab20c83` |
 | 板信息 | 实际 `board_info_id=0x00080002`，名称 `SG359 V6.0`；旧文档的 `SG351 / 0x80003` 需修正 |
-| 待完成 | 实际 `initramfs-slot.bin` 写入 kernel1 并启动；initramfs 内 `sysupgrade -n`；原厂 Linux 的 MTD 擦写权限（只影响零串口首次安装） |
+| 待完成 | initramfs 内 `sysupgrade -n`（Stage 2）；原厂 Linux 的 MTD 擦写权限（只影响零串口首次安装） |
 
 ### 1.6 SG350H bootweb 实机落地记录（2026-12-04）
 
@@ -64,6 +64,10 @@ SG350H 采用两阶段刷机：
 | 网口灯 | LAN1 为外部 GPY211C PHY（mdio1，PHY 7，寄存器 `0x1b` LED0）；LAN2/3/4 为 gpio4 line3/4/5，active-low；line2 不是面板网口 |
 | env | SG350H env 为 512 KiB（`0x180000..0x200000`）；bootweb 已按布局读取 512 KiB，`crc_ok=true` |
 | kernel1 bootm | `nand read 0x90000000 0x2200000 0x2000000; bootm 0x900001E0` 可加载 FIT 的 kernel/ramdisk/FDT，并进入 `Starting kernel ...` |
+| 坏块检测 ABI | bootweb NAND 回调统一使用**字节偏移**；`is_bad` 曾把偏移再乘 `BW_ERASE_SIZE`，导致 kernel1 除块 0 外全部误判为坏块（预检报 `not enough good NAND blocks`）。修正后按字节偏移直接调用 `mtd_block_isbad` |
+| Stage 1 写入 | 上传 14,655,120 B raw `initramfs.itb`，预检通过，写入 `kernel1`（自动跳过坏块 `0x2600000`），回读 SHA256 与整包一致 |
+| Stage 1 启动 | 不按 Reset 重启：bootweb 跳过后 `run bootkernel` 以 `bootm 0x90000000` 启动裸 FIT，OpenWrt initramfs 正常起来；`192.168.1.1` HTTP 200、dropbear 可登录 |
+| kernel1 数据核对 | initramfs 内按坏块跳过读取 `/dev/mtd2`，SHA256 `c8bf4a46…6ed4a739` 与上传文件一致（Linux MTD 直读不跳坏块，故线性读取哈希不同属预期） |
 
 当前 U-Boot env：
 
@@ -126,14 +130,16 @@ reboot
 
 ### 3.1 Stage 1：bootweb
 
-1. 用户上传 `initramfs-slot.bin`。
+默认上传裸 `initramfs.itb`（不封槽）；槽格式 `initramfs-slot.bin` 保留兼容。
+
+1. 用户上传 `initramfs.itb`（或兼容的 `initramfs-slot.bin`）。
 2. bootweb 校验：
    - 文件长度不超过 `0x1F80000`（31.5 MiB）。
-   - `0x99999999` 槽头、头部 CRC、FIT 偏移/大小/CRC。
-   - `rootfs_offset = 0`、`rootfs_size = 0`。
+   - 裸 FIT：`0xd00dfeed` magic，`bw_fit_check` / `bw_fit_dtb` / `bw_fdt_layout` 校验 FDT 布局，单段写入 `kernel1 + 0`，整包 SHA256。
+   - 槽格式：`0x99999999` 槽头、头部 CRC、FIT 偏移/大小/CRC；`rootfs_offset = 0`、`rootfs_size = 0`。
    - FIT 内存在 `conf@00080002`，flat_dt 兼容 `star,sg350h`。
-3. 预检 `kernel1`（`0x2200000`，32 MiB）的好块数量。
-4. 擦除、写入、回读 SHA256 校验。
+3. 预检 `kernel1`（`0x2200000`，32 MiB）的好块数量（`is_bad` 以字节偏移调用 `mtd_block_isbad`）。
+4. 擦除、写入（自动跳过坏块）、回读 SHA256 校验。
 5. 成功才重启；任何失败都停留在 bootweb 并报告，不自动重启。
 
 ### 3.2 Stage 2：initramfs

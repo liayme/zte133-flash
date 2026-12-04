@@ -500,7 +500,11 @@ static int bw_f7005_read(void *context, uint32_t offset, void *dst, size_t len) 
     }
     return 0;
 }
-static int bw_f7005_is_bad(void *context, uint32_t block) {
+/* `offset` is a byte offset, matching flash.c and the erase/write callbacks.
+ * U-Boot's mtd_block_isbad(struct mtd_info *, loff_t ofs) also takes a byte
+ * offset, so it is forwarded unchanged. The old code multiplied by the erase
+ * size, which made every SG350H block above block 0 look bad during preflight. */
+static int bw_f7005_is_bad(void *context, uint32_t offset) {
     uint64_t fn;
     int rc;
     (void)context;
@@ -508,7 +512,7 @@ static int bw_f7005_is_bad(void *context, uint32_t block) {
     fn = *(volatile uint64_t *)((uintptr_t)bw_mtd + BW_MTD_BLOCK_BAD);
     if (fn < BW_IMAGE_START || fn >= BW_IMAGE_END) return -1;
     rc = (int)bw_ub_call((uintptr_t)fn, (uintptr_t)bw_mtd,
-                         (uint64_t)block * BW_ERASE_SIZE, 0, 0, 0, 0, &bw_gd_ptr);
+                         (uint64_t)offset, 0, 0, 0, 0, &bw_gd_ptr);
     return rc < 0 ? -1 : (rc ? 1 : 0);
 }
 #if BW_VENDOR_WRITE_ENABLE
