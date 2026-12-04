@@ -1,7 +1,7 @@
 # SG350H bootweb 适配计划
 
 - 日期：2026-12-04
-- 状态：P0 大部分通过，进入 P1 落地
+- 状态：P0 通过；P1–P4 已完成并实机验证；进入 Stage 1（initramfs 写入 kernel1）
 - 适用机型：STAR SG350H / SG351 / SG350 v1.1（profile `star_sg350h`）
 - 关联文档：`docs/SG350H-可行性评审.md`
 - bootweb 基线：`377bac0 refactor(bootweb): 固化 F7005MV3 并删除 D840N 分支`
@@ -50,6 +50,36 @@ SG350H 采用两阶段刷机：
 | kernel1 坏块 | 存在坏块 `0x2600000`；`nand read/write` 自动跳过，`erase.spread` 擦够 good block；2 MiB 备份/写入/恢复通过，原数据 CRC `5ab20c83` |
 | 板信息 | 实际 `board_info_id=0x00080002`，名称 `SG359 V6.0`；旧文档的 `SG351 / 0x80003` 需修正 |
 | 待完成 | 实际 `initramfs-slot.bin` 写入 kernel1 并启动；initramfs 内 `sysupgrade -n`；原厂 Linux 的 MTD 擦写权限（只影响零串口首次安装） |
+
+### 1.6 SG350H bootweb 实机落地记录（2026-12-04）
+
+已完成并通过真机验证：
+
+| 项目 | 实测结果 |
+| --- | --- |
+| bootweb 安装 | 写入 `others` 尾部 `0x47C0000`，预留 256 KiB；U-Boot 写入和 telnet root `mtd_debug` 写入均验证通过 |
+| telnet 写 flash | `su root` 后对 `/dev/mtd7` 偏移 `0x5C0000` 执行 `mtd_debug erase/write/read`，读回 MD5 与应用镜像一致 |
+| 默认启动 | 不按 Reset 时 bootweb 跳过，继续执行后续启动项 |
+| Reset gate | SG350H 复位键为 p0-14 / gpio0 line0，active-low；mux 切到 GPIO 后按下读 `0`、松开读 `1` |
+| 网口灯 | LAN1 为外部 GPY211C PHY（mdio1，PHY 7，寄存器 `0x1b` LED0）；LAN2/3/4 为 gpio4 line3/4/5，active-low；line2 不是面板网口 |
+| env | SG350H env 为 512 KiB（`0x180000..0x200000`）；bootweb 已按布局读取 512 KiB，`crc_ok=true` |
+| kernel1 bootm | `nand read 0x90000000 0x2200000 0x2000000; bootm 0x900001E0` 可加载 FIT 的 kernel/ramdisk/FDT，并进入 `Starting kernel ...` |
+
+当前 U-Boot env：
+
+```text
+bootcmd=nand read 0x92FFFFC0 0x47C0000 0x40000; bootm 0x92FFFFC0; run bootkernel; zxboot
+bootkernel=nand read 0x90000000 0x2200000 0x2000000; bootm 0x900001E0
+```
+
+启动顺序：
+
+1. 加载 bootweb；按住 Reset 进入服务模式。
+2. 不按 Reset，bootweb 跳过，执行 `run bootkernel`。
+3. 从 kernel1 读取槽，按 FIT 偏移 `0x1e0` 执行 `bootm`。
+4. `bootm` 失败时才执行 `zxboot` 兜底。
+
+说明：当前 kernel1 仍是原厂 initramfs，所以上述 bootcmd 实测会启动原厂 initramfs；写入 OpenWrt `initramfs-slot.bin` 后启动 OpenWrt initramfs。
 
 ## 2. 已确认决策
 
@@ -303,13 +333,56 @@ DTS 同时声明并行 Denali NAND 和 SPI-NAND，偏移一致。本机实测为
 
 ### 6.3 构建
 
-在 `zte133-openwrt` 增加 SG350H 的 initramfs 槽产物，复用现有链路：
+当前 `star_sg350h` 已能生成带 initrd 的 `initramfs.itb`；Stage 1 再包装成 kernel1 槽：
 
-- `KERNEL_INITRAMFS` 生成带 initrd 的 FIT。
-- `Build/zte-onu-kernel-slot 0x2000000` 包装成 32 MiB 槽。
-- 输出到 `bin/targets/zte/zx279133/`，命名建议 `...initramfs-slot.bin`。
+```bash
+cd zte133-openwrt
+
+python3 target/linux/zte/mkfw/zte-onu-mkfw.py \
+  bin/targets/zte/zx279133/immortalwrt-zte-zx279133-star_sg350h-initramfs.itb \
+  bin/targets/zte/zx279133/immortalwrt-zte-zx279133-star_sg350h-initramfs-slot.bin \
+  --slot-size 0x2000000 \
+  -p "STAR SG350H"
+```
+
+2026-12-04 实测产物：
+
+| 项目 | 值 |
+| --- | --- |
+| FIT | 14,655,120 B |
+| slot | 14,655,600 B（`0xDFA070`） |
+| slot 上限 | `0x1F80000`（31.5 MiB） |
+| slot SHA256 | `8c297e42398b25eabf6bc2247f2817ace4f3a8752960b55f8ec18b682d07ece0` |
+| FIT CRC | `0xC5AEF60A` |
+| header CRC | `0xA9AEB33F` |
+| FIT 配置 | `conf@00080002` |
+| DTB compatible | `star,sg350h` |
 
 该产物只用于 bootweb Stage 1；正常固件仍使用 `sysupgrade.bin`。
+
+### 6.5 `initramfs.itb` 与 `initramfs-slot.bin` 的选择
+
+U-Boot 的 `bootm` 可以直接引导裸 FIT；因此从 bootm 角度看，`initramfs.itb` 也能启动：
+
+```text
+nand read 0x90000000 0x2200000 0x2000000
+bootm 0x90000000
+```
+
+但当前方案仍推荐 `initramfs-slot.bin`，原因：
+
+1. zxboot 兜底只认 kernel1 的 480 字节厂商槽头；裸 FIT 无法被 `zxboot` 启动。
+2. 正式 `sysupgrade.bin` 写入 kernel1 后也是槽格式；Stage 1 与最终格式一致，bootcmd 可以统一使用 `bootm 0x900001E0`。
+3. bootweb 当前只实现槽校验，直接接受裸 `.itb` 需要新增“现场写入 FIT”路径。
+4. 槽只额外增加 480 字节，不增加实质复杂度。
+
+如果后续决定 Stage 1 只写裸 FIT，则需要同时调整：
+
+```text
+bootkernel=nand read 0x90000000 0x2200000 0x2000000; bootm 0x90000000; bootm 0x900001E0
+```
+
+并让 bootweb 接受并校验裸 FIT；此时 zxboot 兜底在 Stage 1 不可用。
 
 ### 6.4 initramfs 内容要求
 
@@ -354,16 +427,29 @@ Stage 2 依赖 initramfs 内已有：
 
 如果 env 位于 `others` 尾部候选区，则候选区不可用。
 
-### 7.3 注入命令模板
+### 7.3 注入命令与实际 bootcmd
 
-确认 env 可写后，写入类似：
+确认 env 可写后，写入：
 
 ```text
 setenv bootweb 'nand read 0x92FFFFC0 0x47C0000 0x40000; bootm 0x92FFFFC0 serve'
+setenv bootkernel 'nand read 0x90000000 0x2200000 0x2000000; bootm 0x900001E0'
+setenv bootcmd 'nand read 0x92FFFFC0 0x47C0000 0x40000; bootm 0x92FFFFC0; run bootkernel; zxboot'
 saveenv
 ```
 
-已实测：SG350H 的 `bootm` 是 XIP standalone，uImage 头必须在 `0x92FFFFC0`，payload/entry 在 `0x93000000`；`go` 命令不存在，不能作为回退。
+实际执行顺序：
+
+1. 加载 bootweb；按住 Reset 进入服务模式。
+2. 不按 Reset，bootweb 跳过，执行 `run bootkernel`。
+3. 从 kernel1 读取槽，按 FIT 偏移 `0x1e0` 执行 `bootm`。
+4. `bootm` 失败时才执行 `zxboot` 兜底。
+
+已实测：
+
+- SG350H 的 bootweb `bootm` 是 XIP standalone，uImage 头必须在 `0x92FFFFC0`，payload/entry 在 `0x93000000`；`go` 命令不存在。
+- kernel1 槽的 FIT 位于 `kernel1 + 0x1e0`；`bootm 0x900001E0` 已验证能加载 kernel/ramdisk/FDT 并进入 `Starting kernel ...`。
+- 如果不按 Reset，bootweb 会输出 `no Reset press: normal boot`，然后继续执行 `bootkernel`。
 
 ### 7.4 回退方案
 
