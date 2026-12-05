@@ -721,7 +721,14 @@ Stage 2 sysupgrade：通过 / 失败
 
 ---
 
-## 2026-12-04 实测结论（kexec / Stage 1 / Stage 2）
+## 2026-12-05 定案：放弃 kexec 路线
+
+**不是 `CONFIG_KEXEC` 没编进内核。** 打开后 legacy `kexec_load` 能加载
+（`RC=0`、`kexec_loaded=1`），但 `kexec -f -e` 跳不过去：串口停在
+`kexec_core: Starting new kernel`，initramfs 的 `/init` 一个字节都没写出去。
+根因在 BL31 的 PSCI `CPU_OFF`（`machine_shutdown() → psci_cpu_die()`），
+CPU1 热插拔也会挂死。参考 `sy1989/sg350h-bootweb` 的 2026-12-05 记录，
+结论一致：**这台机器上 kexec 不通，先放弃这条路线。**
 
 - 新内核（7.3.7 + `CONFIG_KEXEC=y`）已通过 bootweb service 写入 kernel1 并启动；
   `/proc/kallsyms` 中 `__arm64_sys_kexec_load` 为 `T`。
@@ -740,3 +747,8 @@ Stage 2 sysupgrade：通过 / 失败
   不再尝试 kexec，避免设备挂死。
 - SSH：SG350H initramfs 每次启动重新生成 host key，`accept-new` 会失败；
   已改为 `StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null`。
+- **结论：SG350H 不使用 kexec。** bootweb 走 U-Boot TFTP（132 KiB）；
+  kernel1 走 bootweb service mode；要让 OpenWrt 内直写 `others`，需要解锁固件
+  （DTS 去掉 `read-only`）后 `sysupgrade -n`。
+- `kexec-kit/Image-diag-sg350h`、`initramfs-sg350h-root/` 仅保留作实验记录，
+  不要用于安装。

@@ -214,19 +214,19 @@ python3 bootweb_menu.py   # 先选机型，再选原厂 telnet / OpenWrt SSH
 | 机型 | bootweb 位置 | 安装通道 | env 写入 |
 | --- | --- | --- | --- |
 | F7005MV3 | `others` 尾部 `0x4C0000` | 原厂 telnet / OpenWrt SSH；有 `whole flash` 按绝对偏移，5 分区走 kexec | Linux 写 env 块 |
-| SG350H | `others` 尾部 `0x47C0000`（分区内 `0x5C0000`） | 原厂 telnet（`admin` 登录后 `su root`），按分区节点写 | U-Boot 控制台 `setenv`/`saveenv` |
+| SG350H | `others` 尾部 `0x47C0000`（分区内 `0x5C0000`） | 原厂 telnet / OpenWrt SSH；`others` 只读，kexec 能加载但跳不过去，bootweb 走 U-Boot TFTP | U-Boot 控制台 `setenv`/`saveenv` |
 
 启动先选机型，再选 `[1] 原厂 telnet` 或 `[2] OpenWrt SSH`，第 1 步自动检测：
 
 - 原厂 / 旧 OpenWrt 6 分区（有可写 `whole flash`）：进入下面的安装步骤；
 - OpenWrt 5 分区（无 `whole flash`，当前仓库 DTS 新编固件属于这一类）：使用 `kexec-kit/Image-diag` 临时启动 7.3.6 内核，忽略 DTB 的 `read-only`，由 initramfs 写入 bootweb/env；**不需要升级到 6 分区**。诊断内核只用于安装流程，不能作为日常固件。
-- SG350H：直接通过 `others` 分区节点写入，第 4 步生成 U-Boot `setenv`/`saveenv` 命令（保存到 `work/sg350h-uboot-env.txt`），重启后打断 autoboot 执行。
+- SG350H：`others` 只读，且本 SoC 上 kexec 能加载、跳不过去（BL31 PSCI `CPU_OFF`），第 3 步会拦截并提示 U-Boot TFTP；bootweb 用 `nand erase/write 0x47C0000` 写入。第 4 步仍生成 U-Boot `setenv`/`saveenv` 命令（保存到 `work/sg350h-uboot-env.txt`）。
 
 | 步骤 | 内容 | 说明 |
 | --- | --- | --- |
 | 1 | 自检 / 巡检 | 检查本地镜像、`/proc/mtd`、机型是否匹配、bootweb 区、U-Boot 指纹 |
 | 2 | 备份 env / 指纹 | F7005 备份 env 二进制块；SG350H 备份 `printenv` 文本；计算 u-boot 指纹；选择 `1`（已有全片备份）或 `2`（接受风险） |
-| 3 | 写 bootweb | F7005：6 分区擦 `0x4C0000` 起 256 KiB，5 分区走 kexec；SG350H：擦 `others` 内 `0x5C0000` 起 256 KiB；均回读校验 |
+| 3 | 写 bootweb | F7005：6 分区擦 `0x4C0000` 起 256 KiB，5 分区走 kexec；SG350H：不写，拦截并提示 U-Boot TFTP（`0x47C0000`，kexec 不可用）；均回读校验 |
 | 4 | 写 env 引导参数 | F7005 写 `bootcmd`/`bootweb`；SG350H 生成 `bootweb`/`bootkernel`/`bootcmd`/`saveenv` 命令 |
 | 5 | 重启进 bootweb | 设备重启、LAN 灯亮起时按住 Reset 3-4 秒；电脑设 `192.168.9.2/24`，等待 `192.168.9.1:80` |
 
@@ -234,7 +234,7 @@ python3 bootweb_menu.py   # 先选机型，再选原厂 telnet / OpenWrt SSH
 
 - bootweb 镜像绑定本机 U-Boot 指纹（flash `0x0..0x20000` 的 SHA256）；不一致时第 1 步报 `MISMATCH`，需按本机指纹重新编译。
 - F7005 的 OpenWrt 6 分区需要 `whole flash`（`0x10000000`）MTD 节点可写；5 分区改用 `kexec` 诊断内核路径（见 `flash-script/kexec-kit/README.md`）。
-- SG350H 原厂默认关闭 telnet，先在 Web 后台启用（参考 [docs/SG350H-开启telnet.md](file:///home/doctor/code/zte133-flash/docs/SG350H-开启telnet.md)）；脚本用 `admin` 登录后自动 `su root`。`others` 节点若不可写，请改用 U-Boot 控制台 + TFTP。
+- SG350H 原厂默认关闭 telnet，先在 Web 后台启用（参考 [docs/SG350H-开启telnet.md](file:///home/doctor/code/zte133-flash/docs/SG350H-开启telnet.md)）；脚本用 `admin` 登录后自动 `su root`。`others` 只读，kexec 在本 SoC 上能加载但 `-e` 跳不过去（BL31 PSCI `CPU_OFF`），必须用 U-Boot 控制台 + TFTP。
 - bootstrap 的 `bootcmd` 末尾统一保留 `zxboot`，bootweb/kernel 启动失败时仍可回原厂。
 - 第 5 步检测 `192.168.9.1:80` 需要本机同时有 `192.168.9.x` 地址；没有则设好 IP 后用浏览器打开 `http://192.168.9.1` 验证。
 - OpenWrt SSH 认证优先密钥（`ssh-copy-id root@192.168.1.1`）；没有密钥时菜单会交互提示密码（`sshpass` 或 OpenSSH askpass），也支持 `export F7005_SSH_PASS=...`，不会把密码写进脚本。
@@ -246,18 +246,21 @@ python3 bootweb_menu.py   # 先选机型，再选原厂 telnet / OpenWrt SSH
 
 多机型一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH。启动后先在
 菜单里选机型，再选连接方式；F7005 自动区分 5/6 分区，5 分区在第 3 步调用
-`f7005_kexec.py` 同时写 bootweb 和 env。SG350H 通过 `others` 分区节点写入，
-env 命令保存到 `work/sg350h-uboot-env.txt`。
+`bootweb_kexec.py` 同时写 bootweb 和 env。SG350H 的 `others` 只读且 kexec
+不可用，第 3 步只给出 U-Boot TFTP 指引，env 命令保存到
+`work/sg350h-uboot-env.txt`。
 
-### f7005_kexec.py
+### bootweb_kexec.py
 
-OpenWrt 5 分区专用：读取当前 env，生成未压缩 initramfs，上传
+F7005 OpenWrt 5 分区专用（SG350H 不使用）：读取当前 env，生成未压缩 initramfs，上传
 `kexec-kit/Image-diag`（7.3.6 诊断内核）并通过 `kexec_file_load` 启动，
 由 initramfs 写 `mtd0@0x280000` 和 `mtd1@0x1c0000`，回读校验后重启。
 `Image-diag` 只用于安装，禁止作为日常固件发布；它是预构建产物，重建需要
 `zte133-openwrt` 7.3.6 内核树和 OpenWrt aarch64 musl 工具链；
 `initramfs-5p.cpio` 由 Python + `cpio` 在运行时生成。
 完整原理、依赖和构建命令见 [kexec-kit/README.md](file:///home/doctor/code/zte133-flash/flash-script/kexec-kit/README.md)。
+SG350H 的 kexec 路线已放弃：能加载但跳不过去，见
+[docs/SG350H-bootweb适配计划.md](file:///home/doctor/code/zte133-flash/docs/SG350H-bootweb适配计划.md)。
 
 ### bootweb_mtdrw.py
 

@@ -37,7 +37,7 @@ from bootweb_mtdrw import (
 )
 from boards import F7005MV3, BOARDS, resolve
 
-ENV_OFF = 0x280000      # F7005 默认值，保留给 f7005_kexec 等旧调用
+ENV_OFF = 0x280000      # F7005 默认值，保留给 bootweb_kexec 等旧调用
 ENV_SIZE = 0x20000
 DATA_SIZE = ENV_SIZE - 4
 

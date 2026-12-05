@@ -50,7 +50,7 @@ bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，�
 写 env 的独立命令：`python3 f7005_env.py set-bootcmd --bootstrap --write --i-have-ttl`；
 OpenWrt 下加 `--transport ssh`。
 
-OpenWrt 5 分区（无 `whole flash`）：第 3 步自动走 `f7005_kexec.py`，用
+OpenWrt 5 分区（无 `whole flash`）：第 3 步自动走 `bootweb_kexec.py`，用
 `kexec-kit/Image-diag` 临时内核把 `mtd0/mtd1` 变可写，由 initramfs 同时写
 bootweb 和 env，然后重启回原系统；不需要先升级到 6 分区。
 
@@ -79,7 +79,7 @@ TTL → U-Boot → 改 `bootcmd`/`mtdparts` → TFTP `initramfs.itb` → `ubifor
 4. **bootcmd 兜底**：bootstrap 统一保留 `; zxboot`，减少环境分支。
 5. **bootweb 写 root 会整段擦 233 MiB UBI**：等价恢复出厂，配置不保留。
 6. **静态网段**：`192.168.9.0/24` 需手工设电脑 IP；脚本只提示，不改主机网络。
-7. **MTD 编号不固定**：脚本按 `/proc/mtd` 的 label 解析，不再依赖 `/dev/mtd0/1` 编号；无 `whole flash` 的 5 分区走 `f7005_kexec.py`，其他无 whole flash 的环境才走 U-Boot 控制台。
+7. **MTD 编号不固定**：脚本按 `/proc/mtd` 的 label 解析，不再依赖 `/dev/mtd0/1` 编号；无 `whole flash` 的 5 分区走 `bootweb_kexec.py`，其他无 whole flash 的环境才走 U-Boot 控制台。
 
 ---
 

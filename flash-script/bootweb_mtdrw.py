@@ -15,7 +15,7 @@ bootweb bootstrap 的 telnet/SSH + mtdrw 底层工具
 MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
   * 绝对偏移操作需要 `whole flash`（0x10000000）节点可写；
   * 没有 whole flash 的旧 1.4.0 5 分区，改用 `bootweb_menu.py` 的 kexec
-    诊断内核路径（`f7005_kexec.py`），不要直接擦写 mtd0/mtd1。
+    诊断内核路径（`bootweb_kexec.py`），不要直接擦写 mtd0/mtd1。
 
 它不会：
   * 改 U-Boot 环境变量（bootcmd / mtdparts）——用 bootweb_env.py；

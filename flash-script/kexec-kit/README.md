@@ -4,6 +4,17 @@
 用途：在**不写 flash**的前提下，用 kexec 把目标机跳到另一个内核做试启动；断电即可回到原系统。
 本包只含加载器，**不含内核 Image / DTB**，这两个文件由各现场自备。
 
+## SG350H：不要用 kexec（2026-12-05 定案）
+
+SG350H（zx279133）上 kexec 不是没编：`kexec_file_load` 和 legacy `kexec_load`
+都能 `rc=0`、`kexec_loaded=1`，但 `kexec -f -e` 停在
+`kexec_core: Starting new kernel`，initramfs `/init` 未执行。根因是
+`machine_shutdown() → psci_cpu_die() → PSCI CPU_OFF`，BL31 固件不返回；
+CPU1 热插拔 `echo 0 > /sys/devices/system/cpu/cpu1/online` 同样挂死。
+
+`Image-diag-sg350h` / `initramfs-sg350h-root/` 仅保留作实验记录，不要用于安装。
+SG350H 的 bootweb 走 U-Boot TFTP；kernel1 走 bootweb service mode。
+
 ## 内容
 
 | 文件 | 作用 |
@@ -142,7 +153,7 @@ bash flash-script/kexec-kit/build-image-diag.sh
 bash flash-script/kexec-kit/build-initramfs-root.sh
 ```
 
-最终 `initramfs-5p.cpio` 由 `f7005_kexec.py` 在运行时生成：复制模板，写入当前设备的
+最终 `initramfs-5p.cpio` 由 `bootweb_kexec.py` 在运行时生成：复制模板，写入当前设备的
 `env.bin`、`bootweb.img` 和 `do-write`，执行：
 
 ```

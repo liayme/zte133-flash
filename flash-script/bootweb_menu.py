@@ -199,8 +199,9 @@ def require_installable():
             return True
         if BOARD.kexec_image:
             return True  # 第 3 步会用诊断内核 kexec 写入
-        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读，且没有 kexec 安装内核。")
-        print("   请在原厂 telnet 下安装，或改用 U-Boot 控制台 + TFTP。")
+        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读，且该 SoC 上 kexec 能加载但跳不过去。")
+        print("   根因是 BL31 PSCI CPU_OFF；请用 U-Boot 控制台 + TFTP 写 bootweb，")
+        print("   kernel 走 bootweb service。")
         return False
     if S.kind in ("stock", "openwrt6") and S.writable:
         return True
@@ -431,6 +432,7 @@ def step3():
         print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读（mtd flags=0x0）。")
         print("   该 SoC 上 kexec 跳转不可用：kexec_file_load / legacy kexec_load")
         print("   都能加载（kexec_loaded=1），但跳转后停在 Starting new kernel。")
+        print("   根因是 BL31 PSCI CPU_OFF（machine_shutdown → psci_cpu_die）。")
         print("   请在 U-Boot 控制台用 TFTP 写入 bootweb（约 132 KiB），")
         print("   或确认 bootweb 已存在后跳过本步，直接进 bootweb 页面写 kernel1。")
         return
