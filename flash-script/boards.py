@@ -149,6 +149,11 @@ SG350H = Board(
     write_mode="partition",
     env_mode="uboot",
     bootweb_dev_hint="/dev/mtd7",  # 文档已实机验证 others 为 /dev/mtd7
+    kexec_image="Image-diag-sg350h",
+    kexec_root="initramfs-sg350h-root",
+    kexec_env=False,
+    kexec_loader="legacy",
+    kexec_mem="--mem-min=0x88000000 --mem-max=0x8f700000",
     reset_help=("设备重启、LAN 灯闪烁时按住 Reset 3-4 秒，灯常亮后松开；"
                 "电脑设为 192.168.9.2/24，打开 http://192.168.9.1"),
 )

@@ -743,12 +743,13 @@ CPU1 热插拔也会挂死。参考 `sy1989/sg350h-bootweb` 的 2026-12-05 记�
   不是 token。
 - Stage 1 bootweb（132 KiB）仍走 U-Boot TFTP；14.7 MiB 的 kernel FIT 用 U-Boot TFTP
   会在传输中触发 Synchronous Abort，不要用 TFTP 刷 kernel。
-- 菜单第 3 步对 SG350H 只读 `others` 改为明确拦截并提示 U-Boot TFTP，
-  不再尝试 kexec，避免设备挂死。
+- 菜单第 3 步对 SG350H 只读 `others` 默认提示 U-Boot TFTP；2026-12-05 晚
+  已恢复 legacy kexec 分支，配合解锁过渡固件复测（结果待定）。
 - SSH：SG350H initramfs 每次启动重新生成 host key，`accept-new` 会失败；
   已改为 `StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null`。
-- **结论：SG350H 不使用 kexec。** bootweb 走 U-Boot TFTP（132 KiB）；
+- **2026-12-05 定案：放弃 kexec。** bootweb 走 U-Boot TFTP（132 KiB）；
   kernel1 走 bootweb service mode；要让 OpenWrt 内直写 `others`，需要解锁固件
   （DTS 去掉 `read-only`）后 `sysupgrade -n`。
-- `kexec-kit/Image-diag-sg350h`、`initramfs-sg350h-root/` 仅保留作实验记录，
-  不要用于安装。
+- **2026-12-05 晚：** 已恢复 `boards.py` 的 SG350H kexec 字段和菜单第 3 步
+  legacy kexec 分支，用解锁过渡固件复测；结果待定。在确认跳转成功前，
+  `kexec-kit/Image-diag-sg350h`、`initramfs-sg350h-root/` 仍只作实验用途。

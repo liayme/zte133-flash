@@ -4,7 +4,7 @@
 用途：在**不写 flash**的前提下，用 kexec 把目标机跳到另一个内核做试启动；断电即可回到原系统。
 本包只含加载器，**不含内核 Image / DTB**，这两个文件由各现场自备。
 
-## SG350H：不要用 kexec（2026-12-05 定案）
+## SG350H：kexec 复测（2026-12-05）
 
 SG350H（zx279133）上 kexec 不是没编：`kexec_file_load` 和 legacy `kexec_load`
 都能 `rc=0`、`kexec_loaded=1`，但 `kexec -f -e` 停在
@@ -12,8 +12,9 @@ SG350H（zx279133）上 kexec 不是没编：`kexec_file_load` 和 legacy `kexec
 `machine_shutdown() → psci_cpu_die() → PSCI CPU_OFF`，BL31 固件不返回；
 CPU1 热插拔 `echo 0 > /sys/devices/system/cpu/cpu1/online` 同样挂死。
 
-`Image-diag-sg350h` / `initramfs-sg350h-root/` 仅保留作实验记录，不要用于安装。
-SG350H 的 bootweb 走 U-Boot TFTP；kernel1 走 bootweb service mode。
+`Image-diag-sg350h` / `initramfs-sg350h-root/` 已随 `boards.py` 恢复用于复测；
+在确认跳转成功前，不要作为唯一安装路径。
+SG350H 的 bootweb 仍保留 U-Boot TFTP 兜底；kernel1 走 bootweb service mode。
 
 ## 内容
 

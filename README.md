@@ -246,20 +246,20 @@ python3 bootweb_menu.py   # 先选机型，再选原厂 telnet / OpenWrt SSH
 
 多机型一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH。启动后先在
 菜单里选机型，再选连接方式；F7005 自动区分 5/6 分区，5 分区在第 3 步调用
-`bootweb_kexec.py` 同时写 bootweb 和 env。SG350H 的 `others` 只读且 kexec
-不可用，第 3 步只给出 U-Boot TFTP 指引，env 命令保存到
+`bootweb_kexec.py` 同时写 bootweb 和 env。SG350H 的 `others` 只读时改走
+legacy kexec（实验）；分区可写时仍直接写。env 命令保存到
 `work/sg350h-uboot-env.txt`。
 
 ### bootweb_kexec.py
 
-F7005 OpenWrt 5 分区专用（SG350H 不使用）：读取当前 env，生成未压缩 initramfs，上传
+F7005 OpenWrt 5 分区专用；SG350H 分区只读时也可用 legacy kexec（实验）：读取当前 env，生成未压缩 initramfs，上传
 `kexec-kit/Image-diag`（7.3.6 诊断内核）并通过 `kexec_file_load` 启动，
 由 initramfs 写 `mtd0@0x280000` 和 `mtd1@0x1c0000`，回读校验后重启。
 `Image-diag` 只用于安装，禁止作为日常固件发布；它是预构建产物，重建需要
 `zte133-openwrt` 7.3.6 内核树和 OpenWrt aarch64 musl 工具链；
 `initramfs-5p.cpio` 由 Python + `cpio` 在运行时生成。
 完整原理、依赖和构建命令见 [kexec-kit/README.md](file:///home/doctor/code/zte133-flash/flash-script/kexec-kit/README.md)。
-SG350H 的 kexec 路线已放弃：能加载但跳不过去，见
+SG350H 的 kexec 曾实测能加载但跳不过去（BL31 PSCI CPU_OFF）；2026-12-05 晚已恢复脚本，配合解锁过渡固件复测，结果待定，见
 [docs/SG350H-bootweb适配计划.md](file:///home/doctor/code/zte133-flash/docs/SG350H-bootweb适配计划.md)。
 
 ### bootweb_mtdrw.py

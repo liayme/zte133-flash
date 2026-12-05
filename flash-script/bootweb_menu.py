@@ -199,9 +199,8 @@ def require_installable():
             return True
         if BOARD.kexec_image:
             return True  # 第 3 步会用诊断内核 kexec 写入
-        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读，且该 SoC 上 kexec 能加载但跳不过去。")
-        print("   根因是 BL31 PSCI CPU_OFF；请用 U-Boot 控制台 + TFTP 写 bootweb，")
-        print("   kernel 走 bootweb service。")
+        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读，且没有 kexec 安装内核。")
+        print("   请在原厂 telnet 下安装，或改用 U-Boot 控制台 + TFTP。")
         return False
     if S.kind in ("stock", "openwrt6") and S.writable:
         return True
@@ -409,7 +408,10 @@ def step3():
         return
     sig = (p.stat().st_size, p.stat().st_mtime_ns)
     same_file = p == S.bootweb_img and sig == S.bootweb_sig
-    if S.bootweb_same and same_file and S.kind != "openwrt5":
+    use_kexec = (S.kind == "openwrt5"
+                 or (S.kind == "openwrt" and bool(BOARD.kexec_image)
+                     and not S.writable))
+    if S.bootweb_same and same_file and not use_kexec:
         print("bootweb 区已是当前镜像，跳过写入。")
         S.bootweb = True
         return
@@ -427,14 +429,9 @@ def step3():
                          f"{BOARD.bootweb_len // 1024} KiB，并写入 {p.name}"):
         return
 
-    use_kexec = S.kind == "openwrt5"
     if not use_kexec and BOARD.write_mode == "partition" and not S.writable:
-        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读（mtd flags=0x0）。")
-        print("   该 SoC 上 kexec 跳转不可用：kexec_file_load / legacy kexec_load")
-        print("   都能加载（kexec_loaded=1），但跳转后停在 Starting new kernel。")
-        print("   根因是 BL31 PSCI CPU_OFF（machine_shutdown → psci_cpu_die）。")
-        print("   请在 U-Boot 控制台用 TFTP 写入 bootweb（约 132 KiB），")
-        print("   或确认 bootweb 已存在后跳过本步，直接进 bootweb 页面写 kernel1。")
+        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读，且没有 kexec 安装内核。")
+        print("   请在原厂 telnet 下安装，或改用 U-Boot 控制台 + TFTP。")
         return
     if use_kexec:
         if not BOARD.kexec_image:
@@ -633,9 +630,11 @@ def menu():
     print(f"机型: {BOARD.name}  连接: {CONN}  {host}")
     while True:
         print("\n" + "-" * 48)
-        mode = ("分区写入" if BOARD.write_mode == "partition"
-                else ("kexec 写入" if S.kind == "openwrt5"
-                      else "whole flash: " + ("可写" if S.writable else "不可写/无")))
+        kexec_mode = (S.kexec or (BOARD.kexec_image and not S.writable
+                                  and S.kind in ("openwrt", "openwrt5")))
+        mode = ("kexec 写入" if kexec_mode
+                else "分区写入" if BOARD.write_mode == "partition"
+                else "whole flash: " + ("可写" if S.writable else "不可写/无"))
         print(f"环境: {S.kind or '未检测'}  {mode}")
         print(f" [1] 自检/巡检        [{mark(S.probed)}]")
         print(f" [2] 备份 env/指纹     [{mark(S.backed_up)}]")
