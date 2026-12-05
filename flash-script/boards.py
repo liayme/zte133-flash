@@ -14,7 +14,7 @@ U-Boot 指纹、env 模板、登录凭据和写入方式。新增机型时只需
   write_mode                  whole    -> 有 whole flash 时按绝对偏移写，否则 kexec
                               partition-> 通过所在分区节点按分区内偏移写
   env_mode                    linux    -> 脚本读写 env 二进制块
-                              uboot    -> 生成 setenv/saveenv 命令，由串口执行
+                              uboot    -> 生成 setenv/saveenv 命令；过渡固件可选 fw_setenv
 """
 
 from __future__ import annotations

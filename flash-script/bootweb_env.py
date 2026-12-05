@@ -16,7 +16,8 @@ bootweb U-Boot 环境变量小工具（多机型）
   python3 bootweb_env.py set-bootcmd --value '...' --write --i-have-ttl
   python3 bootweb_env.py restore back/env.orig.bin --write --i-have-ttl
 
-SG350H 的 env 由 U-Boot setenv/saveenv 写入，本工具只支持读取/预览；
+SG350H 的 env 默认由 U-Boot setenv/saveenv 写入；刷了带 uboot-envtools
+的过渡固件后，菜单第 4 步可用 fw_setenv；
 写 env 请用 bootweb_menu.py 生成命令。
 
 写操作会先备份原块到 back/env.orig.<时间>.bin，写完回读校验 md5 和 bootcmd。
@@ -119,7 +120,9 @@ def build_env(pairs, endian="<"):
 def resolve_env_dev(t, board=F7005MV3, for_write=False):
     """env 位于整片偏移 board.env_off：优先 whole flash，其次 u-boot 节点。"""
     if board.env_mode != "linux":
-        sys.exit(f"{board.name} 的 env 由 U-Boot 写入，请用 setenv/saveenv")
+        sys.exit(
+            f"{board.name} 的 env 默认由 U-Boot setenv/saveenv 写入；"
+            "过渡固件请在菜单第 4 步选 fw_setenv，本 CLI 不直接写")
     whole = whole_flash(t)
     if whole:
         if for_write and not mtd_writable(t, whole["dev"]):

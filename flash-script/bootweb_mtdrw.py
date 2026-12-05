@@ -615,16 +615,21 @@ def have_cmd(t, name):
     return any(re.match(r"^/\S+$", ln.strip()) for ln in out.splitlines())
 
 
-def write_partition(t, dev, rel, length, remote, erase_len, workdir="/tmp"):
-    """按分区内偏移写 bootweb；优先设备自带 mtd_debug，否则用已上传的 mtdrw。"""
-    if have_cmd(t, "mtd_debug"):
+def write_partition(t, dev, rel, length, remote, erase_len, workdir="/tmp",
+                    use_mtdrw=False):
+    """按分区内偏移写 bootweb；擦除 erase_len，写入并回读 length 字节。"""
+    if use_mtdrw:
+        erase = f"/tmp/mtdrw erase {dev} {rel:#x} {erase_len:#x}"
+        write = f"/tmp/mtdrw write {dev} {rel:#x} {length} {remote}"
+        read = f"/tmp/mtdrw read {dev} {rel:#x} {length:#x} {workdir}/bw.chk"
+    elif have_cmd(t, "mtd_debug"):
         erase = f"mtd_debug erase {dev} {rel:#x} {erase_len:#x}"
         write = f"mtd_debug write {dev} {rel:#x} {length} {remote}"
-        read = f"mtd_debug read {dev} {rel:#x} {erase_len:#x} {workdir}/bw.chk"
+        read = f"mtd_debug read {dev} {rel:#x} {length:#x} {workdir}/bw.chk"
     else:
         erase = f"/tmp/mtdrw erase {dev} {rel:#x} {erase_len:#x}"
         write = f"/tmp/mtdrw write {dev} {rel:#x} {length} {remote}"
-        read = f"/tmp/mtdrw read {dev} {rel:#x} {erase_len:#x} {workdir}/bw.chk"
+        read = f"/tmp/mtdrw read {dev} {rel:#x} {length:#x} {workdir}/bw.chk"
     out = t.run(f"{erase}; {write}; {read}; "
                 f"md5sum {workdir}/bw.chk; rm -f {workdir}/bw.chk", 600)
     low = out.lower()

@@ -10,7 +10,8 @@
             无 whole flash（5 分区）时走 kexec 诊断内核；env 由 Linux 写。
   sg350h    原厂 telnet（admin 登录后 su root）直接写 others 尾部 0x5C0000；
             OpenWrt 下 others 只读时自动走 kexec 诊断内核；
-            env 由 U-Boot 控制台 setenv/saveenv 写入（菜单生成命令）。
+            env 默认由 U-Boot 控制台 setenv/saveenv 写入（菜单生成命令）；
+            刷了带 uboot-envtools 的过渡固件后，第 4 步也可选 fw_setenv。
 
 日常刷机不再用本菜单：进入 bootweb 后，在浏览器打开
   http://192.168.9.1 上传刷机包即可。
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shlex
 import socket
 import time
 from dataclasses import dataclass
@@ -79,8 +81,9 @@ class Device:
         self.t = connect(kind, host, ssh_user=board.ssh_user, board=board)
         self.t.login(board)
         self.http, self.ip, self.port = start_http(host)
-        # 设备自带 mtd_debug 时不依赖外部二进制；否则上传 mtdrw。
-        if not have_cmd(self.t, "mtd_debug"):
+        # SG350H 的 partitions 写入优先用项目自带 mtdrw（坏块/NAND 处理更可靠）；
+        # 其他机型设备自带 mtd_debug 时可不依赖外部二进制。
+        if board.write_mode == "partition" or not have_cmd(self.t, "mtd_debug"):
             ensure_mtdrw(self.t, self.ip, self.port)
 
     def close(self):
@@ -339,7 +342,8 @@ def step2():
             bak.write_bytes(blob)
             print(f"env 已备份: {bak}  md5={md5(bak)}")
         else:
-            # SG350H：env 由 U-Boot 写。Linux 侧只记录 env 区 md5 作为完整性参照，
+            # SG350H：env 默认由 U-Boot 写；过渡固件可选 fw_setenv。
+            # Linux 侧只记录 env 区 md5 作为完整性参照，
             # 完整备份请在 U-Boot 里执行 printenv。
             bootpart = find_boot_part(d.t)
             if not bootpart:
@@ -455,19 +459,34 @@ def step3():
 
     d = Device(BOARD)
     try:
-        upload(d.t, d.ip, d.port, p, "/tmp/bootweb.img")
+        if BOARD.write_mode == "partition":
+            image = WORK / f"{BOARD.key}-bootweb.pad"
+            image.write_bytes(p.read_bytes().ljust(BOARD.bootweb_len, b"\xff"))
+            write_len = image.stat().st_size
+        else:
+            image = p
+            write_len = size
+        upload(d.t, d.ip, d.port, image, "/tmp/bootweb.img")
+        info = d.t.run(
+            "wc -c < /tmp/bootweb.img; "
+            "md5sum /tmp/bootweb.img | cut -d' ' -f1", 30)
+        print("设备端 /tmp/bootweb.img: "
+              + info.strip().replace("\n", " / "))
+        print(f"主机镜像: size={write_len} md5={md5(image)}")
         if BOARD.write_mode == "partition":
             out = write_partition(d.t, S.part["dev"], BOARD.bootweb_rel,
-                                  size, "/tmp/bootweb.img", BOARD.bootweb_len)
-            expected = hashlib.md5(
-                p.read_bytes().ljust(BOARD.bootweb_len, b"\xff")).hexdigest()
+                                  write_len, "/tmp/bootweb.img", BOARD.bootweb_len,
+                                  use_mtdrw=True)
+            expected = md5(image)
         else:
             dev = require_whole(d.t, for_write=True)["dev"]
             out = write_range(d.t, BOARD.bootweb_off, "/tmp/bootweb.img",
-                              size, True, dev, "/tmp")
+                              write_len, True, dev, "/tmp")
             expected = md5(p)
         if expected not in out:
-            print("!! 回读 md5 不一致")
+            print(f"!! 回读 md5 不一致（期望 {expected}）")
+            for line in out.strip().splitlines()[-5:]:
+                print("   " + line)
             return
         print("bootweb 写入并回读校验成功")
         S.bootweb = True
@@ -475,13 +494,63 @@ def step3():
         d.close()
 
 
-def uboot_env_commands(board: Board) -> list[str]:
-    cmds = [f"setenv bootweb '{board.bootweb_var}'"]
+def uboot_env_pairs(board: Board) -> list[tuple[str, str]]:
+    pairs = [("bootweb", board.bootweb_var)]
     if board.bootkernel_var:
-        cmds.append(f"setenv bootkernel '{board.bootkernel_var}'")
-    cmds.append(f"setenv bootcmd '{board.bootcmd}'")
+        pairs.append(("bootkernel", board.bootkernel_var))
+    pairs.append(("bootcmd", board.bootcmd))
+    return pairs
+
+
+def uboot_env_commands(board: Board) -> list[str]:
+    cmds = [f"setenv {key} '{value}'" for key, value in uboot_env_pairs(board)]
     cmds.append("saveenv")
     return cmds
+
+
+def step4_fw_setenv() -> bool:
+    """过渡固件内用 fw_setenv 写 env；先备份，失败返回 False 由调用方回退到 U-Boot 命令。"""
+    d = Device(BOARD)
+    try:
+        probe = d.t.run(
+            "command -v fw_setenv >/dev/null 2>&1 && "
+            "test -f /etc/fw_env.config && echo FW_OK || echo FW_NO", 30)
+        if "FW_OK" not in probe:
+            print("!! 设备上没有 fw_setenv 或 /etc/fw_env.config。")
+            print("   请先刷带 uboot-envtools 的过渡固件，或改用 U-Boot saveenv。")
+            return False
+        old = d.t.run(
+            "fw_printenv 2>/dev/null | grep -E '^(bootcmd|bootweb)=' || true", 60)
+        print("当前 env：")
+        print(old.rstrip() or "  <空>")
+        if not confirm(f"用 fw_setenv 写 env（{BOARD.env_off:#x}，单副本）"):
+            return False
+        out = d.t.run(
+            "dd if=/dev/mtd0 of=/tmp/boot-env.bak bs=4096 skip=384 count=128 2>&1; "
+            "fw_printenv > /tmp/fw_printenv.bak 2>&1; echo BACKUP_OK", 120)
+        if "BACKUP_OK" not in out:
+            print(out)
+            print("!! env 备份失败，取消写入。")
+            return False
+        print("已备份 env 块到 /tmp/boot-env.bak，文本到 /tmp/fw_printenv.bak")
+        for key, value in uboot_env_pairs(BOARD):
+            q = shlex.quote(value)
+            out = d.t.run(f"fw_setenv {key} {q} && echo SET_OK", 60)
+            print(f"fw_setenv {key}: {'OK' if 'SET_OK' in out else out.strip()}")
+            if "SET_OK" not in out:
+                print("!! fw_setenv 失败，未完成写入。")
+                return False
+        got_cmd = d.t.run("fw_printenv -n bootcmd", 30).strip()
+        got_web = d.t.run("fw_printenv -n bootweb", 30).strip()
+        if got_cmd != BOARD.bootcmd or got_web != BOARD.bootweb_var:
+            print("!! 回读与期望不一致：")
+            print("   bootcmd:", got_cmd)
+            print("   bootweb:", got_web)
+            return False
+        print("fw_setenv 写入并回读校验成功。")
+        return True
+    finally:
+        d.close()
 
 
 def step4():
@@ -497,12 +566,22 @@ def step4():
         out = WORK / f"{BOARD.key}-uboot-env.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
+        print("env 写入方式：")
+        print("  1) U-Boot 控制台 setenv/saveenv（生成命令，最稳）")
+        print("  2) 过渡固件内 fw_setenv（Linux 直写，先备份；单副本）")
+        choice = input("选择 [1]: ").strip() or "1"
+        if choice == "2":
+            if step4_fw_setenv():
+                S.env = True
+                return
+            print("!! fw_setenv 未完成，改为输出 U-Boot 命令。")
         print("请重启设备、在 U-Boot 提示符下执行以下命令（已保存到文件）：")
         print(f"  {out}\n")
         for c in cmds:
             print("  " + c)
-        print("\n说明：%s 的 env 位于 0x%x，Linux 侧只做整块擦写风险高，"
-              "统一由 U-Boot saveenv 写入。" % (BOARD.name, BOARD.env_off))
+        print("\n说明：%s 的 env 位于 0x%x。默认用 U-Boot saveenv；"
+              "已刷带 uboot-envtools 的过渡固件可选 fw_setenv。"
+              % (BOARD.name, BOARD.env_off))
         S.env = True
         return
 

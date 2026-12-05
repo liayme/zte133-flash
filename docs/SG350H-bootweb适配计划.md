@@ -44,7 +44,7 @@ SG350H 采用两阶段刷机：
 | `bootm` | 可用，但为 XIP standalone：uImage 头必须在 `0x92FFFFC0`，payload/entry 在 `0x93000000`；命令为 `bootm 0x92FFFFC0 serve`，`argc=2`、`argv=0x9f635520` |
 | `go` | 不存在，不能作为回退 |
 | U-Boot 地址 | `relocaddr=0x9FF41000`，`fdtcontroladdr=0x9F635FC0` |
-| env | 位于 `boot` 的 `0x180000..0x200000`（512 KiB）；`saveenv` 写入、重启后保留，已验证并清理测试变量 |
+| env | 位于 `boot` 的 `0x180000..0x200000`（512 KiB）；默认 `saveenv` 写入；过渡固件已带 `uboot-envtools`，菜单第 4 步可选 `fw_setenv` |
 | `others` 尾部 | `0x47C0000..0x4800000` 全 `0xFF`；擦除、写入、读回、`cmp` 全部通过；已恢复全 `0xFF`（CRC `b7094978`） |
 | `others` 头部 | `0x0..0x1000` 为原厂 `UpModeInfo`，与尾部候选区不冲突 |
 | kernel1 坏块 | 存在坏块 `0x2600000`；`nand read/write` 自动跳过，`erase.spread` 擦够 good block；2 MiB 备份/写入/恢复通过，原数据 CRC `5ab20c83` |

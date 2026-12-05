@@ -247,8 +247,9 @@ python3 bootweb_menu.py   # 先选机型，再选原厂 telnet / OpenWrt SSH
 多机型一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH。启动后先在
 菜单里选机型，再选连接方式；F7005 自动区分 5/6 分区，5 分区在第 3 步调用
 `bootweb_kexec.py` 同时写 bootweb 和 env。SG350H 的 `others` 只读时改走
-legacy kexec（实验）；分区可写时仍直接写。env 命令保存到
-`work/sg350h-uboot-env.txt`。
+legacy kexec（实验）；分区可写时仍直接写。env 默认保存 U-Boot 命令到
+`work/sg350h-uboot-env.txt`；刷了带 `uboot-envtools` 的过渡固件后，第 4 步
+也可选 `fw_setenv` 直写。
 
 ### bootweb_kexec.py
 
@@ -282,7 +283,7 @@ python3 bootweb_mtdrw.py read 0x4C0000 0x40000
 
 ```bash
 python3 bootweb_env.py show                  # 解析并校验 env（默认 F7005）
-python3 bootweb_env.py --board sg350h show   # SG350H（只读，env 由 U-Boot 写）
+python3 bootweb_env.py --board sg350h show   # SG350H（只读；env 默认 U-Boot，过渡固件可选 fw_setenv）
 python3 bootweb_env.py --transport ssh show  # OpenWrt
 python3 bootweb_env.py backup                # 备份到 back/
 python3 bootweb_env.py set-bootcmd           # 预览默认 bootcmd
