@@ -718,3 +718,25 @@ others 候选区 0x47C0000..0x4800000：稳定 / 被改写 / 与 env 重叠
 Stage 2 sysupgrade：通过 / 失败
 备注：
 ```
+
+---
+
+## 2026-12-04 实测结论（kexec / Stage 1 / Stage 2）
+
+- 新内核（7.3.7 + `CONFIG_KEXEC=y`）已通过 bootweb service 写入 kernel1 并启动；
+  `/proc/kallsyms` 中 `__arm64_sys_kexec_load` 为 `T`。
+- `kexec_file_load`：加载成功（RC=0、`kexec_loaded=1`），执行后停在
+  `kexec_core: Starting new kernel`，串口无新内核输出，设备挂死。
+- legacy `kexec_load`（`kexec -c -l`）：同样加载成功，执行后同样挂死。
+  => SG350H 上 kexec 跳转不可用，不能作为写 bootweb 的路径。
+- `others`（mtd3）flags=`0x0`，MTD 层只读；OpenWrt 内不能直接 mtd 写 bootweb。
+- kernel1 实际写入路径：bootweb service mode
+  （U-Boot 下 `nand read 0x93000000 0x47C0000 0x40000; bootm 0x93000000 serve`），
+  `POST /api/upload` 上传 raw FIT，`POST /api/confirm` 的 64 字符是**包 sha256**，
+  不是 token。
+- Stage 1 bootweb（132 KiB）仍走 U-Boot TFTP；14.7 MiB 的 kernel FIT 用 U-Boot TFTP
+  会在传输中触发 Synchronous Abort，不要用 TFTP 刷 kernel。
+- 菜单第 3 步对 SG350H 只读 `others` 改为明确拦截并提示 U-Boot TFTP，
+  不再尝试 kexec，避免设备挂死。
+- SSH：SG350H initramfs 每次启动重新生成 host key，`accept-new` 会失败；
+  已改为 `StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null`。

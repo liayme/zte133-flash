@@ -65,6 +65,13 @@ class Board:
     # label 找不到时按设备号兜底（例如厂商 /proc/mtd 命名不一致）
     bootweb_dev_hint: str = ""
 
+    # --- kexec 安装（OpenWrt 分区只读时使用）---
+    kexec_image: str = ""
+    kexec_root: str = ""
+    kexec_env: bool = False       # True: 同时写 env；False: 只写 bootweb
+    kexec_loader: str = "legacy"  # legacy=kexec_load, file=kexec_file_load
+    kexec_mem: str = ""           # legacy 模式的内存窗口
+
     # --- 提示 ---
     reset_help: str = ""
 
@@ -82,6 +89,8 @@ class Board:
         return tuple(x for x in ((extra,) + self.bases) if x)
 
 
+# F7005 系列按具体型号分条（后续如 F7005TV3 单独增加一条），不要合并成
+# 一个笼统的 "F7005"，否则分区/镜像混用会很难排查。
 F7005MV3 = Board(
     key="f7005mv3",
     name="F7005MV3",
@@ -104,6 +113,11 @@ F7005MV3 = Board(
     bootweb_var="nand read 0x93000000 0x4c0000 0x40000; bootm 0x93000000 serve",
     write_mode="whole",
     env_mode="linux",
+    kexec_image="Image-diag",
+    kexec_root="initramfs-5p-root",
+    kexec_env=True,
+    kexec_loader="auto",
+    kexec_mem="--mem-min=0x88000000 --mem-max=0x8f700000",
     reset_help=("设备重启、LAN 灯闪烁时按住 Reset 3-4 秒，灯常亮后松开；"
                 "电脑设为 192.168.9.2/24，打开 http://192.168.9.1"),
 )
@@ -135,6 +149,11 @@ SG350H = Board(
     write_mode="partition",
     env_mode="uboot",
     bootweb_dev_hint="/dev/mtd7",  # 文档已实机验证 others 为 /dev/mtd7
+    kexec_image="Image-diag-sg350h",
+    kexec_root="initramfs-sg350h-root",
+    kexec_env=False,
+    kexec_loader="legacy",
+    kexec_mem="--mem-min=0x88000000 --mem-max=0x8f700000",
     reset_help=("设备重启、LAN 灯闪烁时按住 Reset 3-4 秒，灯常亮后松开；"
                 "电脑设为 192.168.9.2/24，打开 http://192.168.9.1"),
 )

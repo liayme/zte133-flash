@@ -229,10 +229,15 @@ class Ssh:
         self.base = [
             "ssh", "-p", str(port),
             "-o", "ConnectTimeout=8",
-            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
             "-o", "LogLevel=ERROR",
         ]
         self.env = os.environ.copy()
+        # Trae 注入的 LD_LIBRARY_PATH 会让系统 ssh 加载不兼容的 libselinux，
+        # 向 stderr 打警告；Ssh.run 会把 stderr 一并返回，污染命令结果。
+        self.env.pop("LD_LIBRARY_PATH", None)
+        self.env.pop("LD_PRELOAD", None)
         if self.passwd:
             self._set_password(self.passwd)
 
@@ -262,7 +267,8 @@ class Ssh:
             head = self.base + ["-o", "BatchMode=yes"]
         return head + [f"{self.user}@{self.host}", cmd]
 
-    def login(self):
+    def login(self, board=None):
+        # 与 Telnet.login(board) 保持同一调用约定；SSH 不需要机型凭据。
         global _SSH_PASS_CACHE
         out = self.run("echo __SSH_OK__", 15)
         if "__SSH_OK__" in out:
@@ -424,6 +430,18 @@ def mtd_offset(t, dev):
     out = t.run(f"cat /sys/class/mtd/{name}/offset 2>/dev/null", 20)
     m = re.search(r"(?m)^\s*(\d+)\s*$", out)
     return int(m.group(1)) if m else None
+
+
+def mtd_flags(t, dev):
+    """返回 MTD flags；优先 sysfs，其次 mtdrw info，读不到返回 None。"""
+    name = Path(dev).name
+    out = t.run(f"cat /sys/class/mtd/{name}/flags 2>/dev/null", 20)
+    m = re.search(r"(?m)^\s*(0x[0-9a-fA-F]+|\d+)\s*$", out)
+    if m:
+        return int(m.group(1), 0)
+    info = t.run(f"/tmp/mtdrw info {dev} 2>/dev/null", 20)
+    m = re.search(r"flags=(0x[0-9a-fA-F]+)", info)
+    return int(m.group(1), 16) if m else None
 
 
 def mtd_writable(t, dev):
@@ -593,7 +611,8 @@ def write_range(t, off, remote, length, erase_first, dev="/dev/mtd0", workdir="/
 
 def have_cmd(t, name):
     out = t.run(f"command -v {name} 2>/dev/null || which {name} 2>/dev/null", 20)
-    return bool(out.strip())
+    # 只认绝对路径行，避免 SSH 客户端警告或其他 stderr 文本造成误判。
+    return any(re.match(r"^/\S+$", ln.strip()) for ln in out.splitlines())
 
 
 def write_partition(t, dev, rel, length, remote, erase_len, workdir="/tmp"):

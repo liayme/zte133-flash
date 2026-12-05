@@ -8,13 +8,14 @@
 机型差异全部在 boards.py：
   f7005mv3  原厂 telnet / OpenWrt SSH；有 whole flash 时按绝对偏移写，
             无 whole flash（5 分区）时走 kexec 诊断内核；env 由 Linux 写。
-  sg350h    原厂 telnet（admin 登录后 su root）；写 others 尾部 0x5C0000；
+  sg350h    原厂 telnet（admin 登录后 su root）直接写 others 尾部 0x5C0000；
+            OpenWrt 下 others 只读时自动走 kexec 诊断内核；
             env 由 U-Boot 控制台 setenv/saveenv 写入（菜单生成命令）。
 
 日常刷机不再用本菜单：进入 bootweb 后，在浏览器打开
   http://192.168.9.1 上传刷机包即可。
 
-写 NAND / 写 env 前必须输入 YES，失败只能 TTL 救砖。
+写 bootweb 前弹 y/N 确认；写 env 前必须输入 YES，失败只能 TTL 救砖。
 
 运行环境：Python 3.8+（全平台）；主机侧 cpio 打包已内置，
 5 分区 kexec 路径只需设备端可执行 ARM64 kexec，Windows 同样可用。
@@ -22,10 +23,8 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import os
-import re
 import socket
 import time
 from dataclasses import dataclass
@@ -36,10 +35,10 @@ from boards import Board, BOARDS, F7005MV3
 from bootweb_env import build_env, read_env_block, write_env_block
 from bootweb_mtdrw import (
     BACK, WORK, connect, ensure_mtdrw, find_mtd, have_cmd, md5, mtd_offset,
-    mtd_rows, mtd_writable, read_md5, read_sha256, require_whole, sha256,
+    mtd_flags, mtd_rows, mtd_writable, read_md5, read_sha256, require_whole, sha256,
     start_http, upload, whole_flash, write_partition, write_range,
 )
-from f7005_kexec import install_5p
+from bootweb_kexec import install_kexec
 
 BASE = Path(__file__).resolve().parent
 FW_DIR = BASE.parent / "out"
@@ -119,12 +118,15 @@ def select_connection(board: Board):
 
 
 def find_one(patterns):
+    """在所有候选里选最新修改的镜像，避免误选旧的测试镜像。"""
+    seen, hits = set(), []
     for pattern in patterns:
         for base in (FW_DIR, BASE):
-            hits = sorted(base.glob(pattern))
-            if hits:
-                return hits[0]
-    return None
+            for p in base.glob(pattern):
+                if p.is_file() and p.resolve() not in seen:
+                    seen.add(p.resolve())
+                    hits.append(p)
+    return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
 
 
 def ask_path(title, default):
@@ -143,6 +145,13 @@ def confirm(what):
     print("\n!! " + what)
     print("!! 写坏只能 TTL 救砖。")
     return input("输入大写 YES 继续: ").strip() == "YES"
+
+
+def confirm_write(what):
+    """写 bootweb 只动引导区，不影响原厂系统；弹一个确认框即可。"""
+    print("\n!! " + what)
+    print("!! bootweb 只写引导区，不动原厂系统；写坏仍可用 TTL 救砖。")
+    return input("确认刷入？[y/N]: ").strip().lower() in ("y", "yes")
 
 
 def wait_port(host, port, timeout):
@@ -188,7 +197,10 @@ def require_installable():
     if BOARD.write_mode == "partition":
         if S.writable:
             return True
-        print("!! bootweb 所在分区不可写：请改用 U-Boot 控制台/TFTP 写入")
+        if BOARD.kexec_image:
+            return True  # 第 3 步会用诊断内核 kexec 写入
+        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读，且没有 kexec 安装内核。")
+        print("   请在原厂 telnet 下安装，或改用 U-Boot 控制台 + TFTP。")
         return False
     if S.kind in ("stock", "openwrt6") and S.writable:
         return True
@@ -245,15 +257,15 @@ def step1():
                 return
             S.part = part
             S.kind = "openwrt" if is_openwrt else "stock"
-            # 分区写入不硬性依赖只读标志：厂商 sysfs 可能缺失或与实际权限不符，
-            # 文档已实机验证该节点可写；这里只提示，真正失败会在第 3 步中止。
-            S.writable = True
-            name = Path(part["dev"]).name
-            flags = d.t.run(f"cat /sys/class/mtd/{name}/flags 2>/dev/null", 20)
-            m = re.search(r"(0x[0-9a-fA-F]+|\d+)", flags)
-            if m and not (int(m.group(1), 0) & 0x400):
-                print(f"   {part['dev']} sysfs 标记只读；按已验证路径尝试写入，失败会中止")
-            print(f"{part['dev']} ({BOARD.bootweb_part}) 目标可写（按文档实测路径）")
+            fl = mtd_flags(d.t, part["dev"])
+            if fl is None:
+                S.writable = True
+                print("   无法读取只读标志，按可写尝试；写入失败会中止")
+            else:
+                S.writable = bool(fl & 0x400)
+            fl_s = f"0x{fl:x}" if fl is not None else "?"
+            print(f"{part['dev']} ({BOARD.bootweb_part}) flags={fl_s} "
+                  f"可写={'yes' if S.writable else 'NO'}")
             print(f"bootweb 目标: 分区内 0x{BOARD.bootweb_rel:x} "
                   f"（整片 0x{BOARD.bootweb_off:x}）")
             region_md5 = read_md5(d.t, part["dev"], BOARD.bootweb_rel,
@@ -313,8 +325,7 @@ def step1():
 
 def step2():
     print(f"\n== 2 备份 env / 指纹（{BOARD.name}） ==")
-    if not require_installable():
-        return
+    # 只读操作，OpenWrt 下即使 others 只读也应允许备份。
     d = Device(BOARD)
     try:
         if BOARD.env_mode == "linux":
@@ -405,26 +416,40 @@ def step3():
     if size is None:
         return
     if not S.blank:
-        print("!! bootweb 区不是全 0xFF，可能已有其他数据。")
-        if input("确认覆盖请输入 YES: ").strip() != "YES":
-            return
+        print("!! bootweb 区不是全 0xFF，可能已有其他数据；确认后会覆盖。")
     if not S.fp_ok:
         print("!! 设备 U-Boot 指纹不在机型白名单。")
         print("   bootweb 仍会放行，但页面会显示 warn；是否继续由你判断。")
         if input("确认继续请输入 UNKNOWN: ").strip() != "UNKNOWN":
             return
-    if not confirm(f"擦除 0x{BOARD.bootweb_off:x} 起 "
-                   f"{BOARD.bootweb_len // 1024} KiB，并写入 {p.name}"):
+    if not confirm_write(f"擦除 0x{BOARD.bootweb_off:x} 起 "
+                         f"{BOARD.bootweb_len // 1024} KiB，并写入 {p.name}"):
         return
 
-    if S.kind == "openwrt5":
+    use_kexec = S.kind == "openwrt5"
+    if not use_kexec and BOARD.write_mode == "partition" and not S.writable:
+        print(f"!! {BOARD.name} 的 {BOARD.bootweb_part} 分区只读（mtd flags=0x0）。")
+        print("   该 SoC 上 kexec 跳转不可用：kexec_file_load / legacy kexec_load")
+        print("   都能加载（kexec_loaded=1），但跳转后停在 Starting new kernel。")
+        print("   请在 U-Boot 控制台用 TFTP 写入 bootweb（约 132 KiB），")
+        print("   或确认 bootweb 已存在后跳过本步，直接进 bootweb 页面写 kernel1。")
+        return
+    if use_kexec:
+        if not BOARD.kexec_image:
+            print("!! 当前分区只读，且该机型没有 kexec 安装内核。")
+            return
         d = Device(BOARD)
         try:
-            install_5p(d, p)
+            install_kexec(d, BOARD, p)
             S.bootweb = True
-            S.env = True
-            print("kexec 安装流程已触发：initramfs 会写入 bootweb 和 env 并回读校验。")
-            print("设备重启后请继续第 5 步进入 bootweb。")
+            S.kexec = True
+            if BOARD.kexec_env:
+                S.env = True
+                print("kexec 安装流程已触发：initramfs 会写入 bootweb 和 env 并回读校验。")
+                print("设备重启后请继续第 5 步进入 bootweb。")
+            else:
+                print("kexec 安装流程已触发：initramfs 会写入 bootweb 并回读校验。")
+                print(f"设备重启后请继续第 {4 if BOARD.env_mode == 'uboot' else 5} 步。")
         finally:
             d.close()
         return
@@ -591,11 +616,11 @@ def mark(v):
     return "OK" if v else "--"
 
 
-def menu(preselected: Board | None = None):
+def menu():
     global BOARD
     print("bootweb bootstrap 菜单")
     try:
-        BOARD = preselected or select_board()
+        BOARD = select_board()
         select_connection(BOARD)
     except (EOFError, KeyboardInterrupt):
         print()
@@ -635,11 +660,7 @@ def menu(preselected: Board | None = None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="bootweb 一次性 bootstrap 菜单")
-    ap.add_argument("--board", default=os.environ.get("BOOTWEB_BOARD", ""),
-                    help=f"机型: {', '.join(BOARDS)}；不填则交互选择")
-    parsed, _ = ap.parse_known_args()
-    menu(boards.resolve(parsed.board) if parsed.board else None)
+    menu()
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-SRC="$HERE/initramfs-5p-root"
+SRC=${SRC:-$HERE/initramfs-5p-root}
 TC=${CROSS_COMPILE:-$ROOT/zte133-openwrt/staging_dir/toolchain-aarch64_cortex-a53_gcc-14.3.0_musl/bin/aarch64-openwrt-linux-musl-}
 
 "${TC}gcc" -static -O2 -Wall -o "$SRC/init" "$SRC/init.c"

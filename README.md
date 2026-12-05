@@ -203,9 +203,11 @@ env 位于 u-boot 分区 `mtd1` 的尾部、绝对偏移 `0x280000`，128 KiB，
 
 ```bash
 cd flash-script
-python3 bootweb_menu.py                 # 交互选择机型与连接方式
-python3 bootweb_menu.py --board sg350h  # 直接指定机型
+python3 bootweb_menu.py   # 先选机型，再选原厂 telnet / OpenWrt SSH
 ```
+
+写入 bootweb 前会弹出 `确认刷入？[y/N]` 确认框；bootweb 只写引导区，
+不影响原厂系统，写坏仍可用 TTL 救砖。
 
 机型差异集中在 [boards.py](file:///home/doctor/code/zte133-flash/flash-script/boards.py)：新增机型时增加一条 `Board`，菜单、env 工具和偏移都会跟着使用。
 
@@ -242,8 +244,8 @@ python3 bootweb_menu.py --board sg350h  # 直接指定机型
 
 ### bootweb_menu.py
 
-多机型一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH。机型由
-`--board` 指定或交互选择；F7005 自动区分 5/6 分区，5 分区在第 3 步调用
+多机型一次性 bootstrap 菜单，支持原厂 telnet 和 OpenWrt SSH。启动后先在
+菜单里选机型，再选连接方式；F7005 自动区分 5/6 分区，5 分区在第 3 步调用
 `f7005_kexec.py` 同时写 bootweb 和 env。SG350H 通过 `others` 分区节点写入，
 env 命令保存到 `work/sg350h-uboot-env.txt`。
 
@@ -271,7 +273,7 @@ python3 bootweb_mtdrw.py write 0x4C0000 /tmp/bootweb.img \
 python3 bootweb_mtdrw.py read 0x4C0000 0x40000
 ```
 
-所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。当前 5 节点 DTB 没有 `whole flash`，这些绝对偏移命令只适用于原厂或旧 6 分区固件；5 分区请走 `bootweb_menu.py` 的 kexec 分支，SG350H 请走 `bootweb_menu.py --board sg350h`。
+所有绝对偏移操作按 `/proc/mtd` 的 label 找 `whole flash`，不再假设 `/dev/mtd0` 编号。当前 5 节点 DTB 没有 `whole flash`，这些绝对偏移命令只适用于原厂或旧 6 分区固件；5 分区请走 `bootweb_menu.py` 的 kexec 分支，SG350H 请在菜单里选择机型。
 
 ### bootweb_env.py
 
