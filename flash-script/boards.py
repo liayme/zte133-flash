@@ -134,7 +134,7 @@ SG350H = Board(
     env_size=0x80000,
     fp_off=0x0,
     fp_size=0x20000,
-    image_globs=("bootweb-sg350h.img", "bootweb-sg350h*.img", "bootweb-sg350h*.bin"),
+    image_globs=("bootweb-sg350h-raw.img", "bootweb-sg350h*.img", "bootweb-sg350h*.bin"),
     bases=(
         "2ddcc300c1116a019e66a3cff88c836002dd6c26ed37f11cd2b26607c3656b39",
     ),

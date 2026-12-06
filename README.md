@@ -40,7 +40,7 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 | --- | --- | --- | --- |
 | bootweb 程序（裸数据） | `bootweb-f7005.bin` | 136,320 B | `64e339c6…21a0541` |
 | bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 136,384 B | `400315cb…a76db07` |
-| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `bootweb-f7005-ubi.img` | 136,384 B | `400315cb…a76db07` |
+| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 136,384 B | `400315cb…a76db07` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级 / bootweb 通用） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5d07fb42…b5863c49` |
@@ -270,7 +270,7 @@ SG350H 的 kexec 曾实测能加载但跳不过去（BL31 PSCI CPU_OFF）；2026
 ```bash
 python3 bootweb_mtdrw.py probe
 python3 bootweb_mtdrw.py --transport ssh probe          # OpenWrt
-python3 bootweb_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
+python3 bootweb_mtdrw.py upload ./f7005/bootweb-f7005-ubi.img /tmp/bootweb.img
 python3 bootweb_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
 python3 bootweb_mtdrw.py write 0x4C0000 /tmp/bootweb.img \
     --len 136384 --erase --i-have-ttl

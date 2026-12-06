@@ -121,15 +121,16 @@ def select_connection(board: Board):
 
 
 def find_one(patterns):
-    """在所有候选里选最新修改的镜像，避免误选旧的测试镜像。"""
-    seen, hits = set(), []
+    """按 glob 顺序优先，每个模式取最新修改的镜像，避免误选其他机型。"""
     for pattern in patterns:
-        for base in (FW_DIR, BASE):
+        hits = []
+        for base in (FW_DIR, BASE, BASE / "350h", BASE / "f7005"):
             for p in base.glob(pattern):
-                if p.is_file() and p.resolve() not in seen:
-                    seen.add(p.resolve())
+                if p.is_file():
                     hits.append(p)
-    return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
+        if hits:
+            return max(hits, key=lambda p: p.stat().st_mtime)
+    return None
 
 
 def ask_path(title, default):

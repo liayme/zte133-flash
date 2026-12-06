@@ -26,7 +26,7 @@ MTD 节点按 /proc/mtd 的 label 解析，不再假设编号：
 
 示例：
   python3 bootweb_mtdrw.py probe
-  python3 bootweb_mtdrw.py upload ./bootweb-f7005-ubi.img /tmp/bootweb.img
+  python3 bootweb_mtdrw.py upload ./f7005/bootweb-f7005-ubi.img /tmp/bootweb.img
   python3 bootweb_mtdrw.py erase 0x4C0000 0x40000 --i-have-ttl
 """
 
