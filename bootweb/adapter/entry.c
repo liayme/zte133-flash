@@ -124,8 +124,10 @@ static int bw_reset_pressed(void *context) {
 #define BW_SG_LED_BANK   0x10d10100u
 #define BW_SG_LED_BITS   0x0038u       /* gpio4 line3/4/5 = LAN2/3/4 */
 #define BW_SG_LED_MUX    0x10e20010u
-#define BW_SG_LED_MUX_MASK 0x00000f00u  /* p4-6..p4-9 mux fields */
-#define BW_SG_LED_MUX_GPIO 0x00000f00u
+/* gpio4 line3/4/5 = pinctrl pins 63..65 = p4-7..p4-9, whose 1-bit mux fields
+ * are bits[11:9]. bit[8] belongs to p4-6 and must stay untouched. */
+#define BW_SG_LED_MUX_MASK 0x00000e00u
+#define BW_SG_LED_MUX_GPIO 0x00000e00u
 static uint16_t bw_sg_led_dir, bw_sg_led_data;
 static uint32_t bw_sg_led_mux;
 /* mdio1 external bus: PHY 7 register 0x1b, LED0 manual control. */
@@ -203,9 +205,15 @@ static int bw_led_init(void) {
     bw_sg_led_dir = *dir; bw_sg_led_data = *data;
     *set = BW_SG_LED_BITS; /* preset unlit */
     *dir = (uint16_t)(bw_sg_led_dir | BW_SG_LED_BITS);
-    bw_sg_phy_led_init();
     bw_led_ready = 1;
     return 1;
+}
+/* The LAN1 lamp is the external GPY211C LED0 on mdio1. Touching that PHY
+ * resets its register 0x1b on every power-on, so it is claimed only after the
+ * Reset gate has actually entered serve mode; a normal boot must leave the
+ * PHY alone and rely on the three GPIO lamps for the press-window cue. */
+static void bw_led_phy_init(void) {
+    if (bw_led_ready) bw_sg_phy_led_init();
 }
 static void bw_led_restore(void) {
     volatile uint32_t *mux = (volatile uint32_t *)BW_SG_LED_MUX;
@@ -233,6 +241,7 @@ static void bw_led_restore(void) {
 #define BW_LED_MUX_GPIO  0x00000f00u   /* GPIO function = 1 */
 static uint32_t bw_led_mux_orig;
 static uint16_t bw_led_dir_orig;
+static uint16_t bw_led_data_orig;
 static int bw_led_ready;
 static void bw_led_apply(int on) {
     volatile uint16_t *set = (volatile uint16_t *)BW_LED_SET;
@@ -249,6 +258,7 @@ static int bw_led_init(void) {
     if ((*mux & BW_LED_MUX_MASK) != BW_LED_MUX_GPIO) { *mux = orig; return 0; }
     bw_led_mux_orig = orig;
     bw_led_dir_orig = *dir;
+    bw_led_data_orig = *(volatile uint16_t *)(BW_LED_BANK + 0x14u);
     *(volatile uint16_t *)BW_LED_SET = BW_LED_BITS; /* preset high = unlit */
     *dir = (uint16_t)(bw_led_dir_orig | BW_LED_BITS);
     bw_led_ready = 1;
@@ -256,16 +266,21 @@ static int bw_led_init(void) {
 }
 static void bw_led_restore(void) {
     if (!bw_led_ready) return;
+    *(volatile uint16_t *)(BW_LED_BANK + 0x14u) = bw_led_data_orig;
     *(volatile uint16_t *)BW_LED_BANK = bw_led_dir_orig;
     *(volatile uint32_t *)BW_LED_MUX_REG = bw_led_mux_orig;
     bw_led_ready = 0;
 }
+static void bw_led_phy_init(void) { }
 #endif
 static void bw_led_cb(void *context, int on) {
     (void)context;
     if (bw_led_ready) bw_led_apply(on);
 }
 static void bw_led_off(void) { if (bw_led_ready) bw_led_apply(0); }
+/* Platform reboot hook (vendor_ram.c) calls this before PSCI SYSTEM_RESET:
+ * stop blinking and hand every claimed GPIO/mux/PHY register back. */
+void bw_led_shutdown(void) { bw_led_off(); bw_led_restore(); }
 static void bw_led_delay_ms(unsigned ms) {
     uint64_t t0 = bw_gate_milliseconds(0);
     while (bw_gate_milliseconds(0) - t0 < ms) { }
@@ -352,6 +367,21 @@ static int bw_reset_gate(void) {
     return rc == 1 ? 1 : 0;     /* 1 = held 3s, else normal boot */
 }
 
+/* The vendor boot flow ends in the `zxboot` command, which performs a final
+ * register handoff immediately before starting Linux. bootweb is started with
+ * `bootm <bootweb>` and returns into U-Boot, which then runs `bootm <kernel>`;
+ * that path never reaches zxboot, so the handoff is replayed here. Values
+ * measured from the vendor do_zxboot at 0x624ec..0x62520. The USB block is
+ * only written when TOPCRM already gates it on (0x10e1003c & 0x70). */
+static void bw_boot_handoff(void) {
+    *(volatile uint32_t *)0x10e00078u = 0x00200020u;
+    *(volatile uint32_t *)0x10e0007cu = 0x00200020u;
+    if (*(volatile uint32_t *)0x10e1003cu & 0x70u) {
+        *(volatile uint32_t *)0x1500001cu = 0x20022002u;
+        *(volatile uint32_t *)0x15000020u = 0x20022002u;
+    }
+}
+
 int bootweb_entry(int argc,char *const argv[]) {
     struct bw_platform p;unsigned char *b;int gate,force,i;
     /* U-Boot enters here with x18 = gd. This image is built without a reserved
@@ -383,13 +413,17 @@ int bootweb_entry(int argc,char *const argv[]) {
      * read-only to publish the NAND path, then returns without starting the
      * network stack; the F7005 env at 0x280000 is parsed by the service only. */
     gate=force?1:bw_reset_gate();
-    if(gate)bw_led_service_ready();   /* 3 short blinks, then steady on */
+    if(gate){
+        bw_led_phy_init();            /* LAN1 is only claimed once in service */
+        bw_led_service_ready();       /* 3 short blinks, then steady on */
+    }
     if(bw_vendor_probe(&p)) {
-        if(!gate) { bw_led_off(); bw_led_restore(); }
+        if(!gate) { bw_led_off(); bw_led_restore(); bw_boot_handoff(); }
         return gate?1:0;
     }
     if(!gate) {
         bw_led_off(); bw_led_restore();
+        bw_boot_handoff();
         return 0;
     }
     if(bw_vendor_net(&p))return 1;

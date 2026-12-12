@@ -10,7 +10,7 @@
 
 三层最终都是 `kernel 16 MiB + ubi 233 MiB`；失败路径仍需要 TTL 救砖，所以“免拆”指正常流程，不是零风险。
 
-> **2026-12-03 DTS 回退**：`zte133-openwrt` 已回退到 `2bd455ae2e`，F7005 DTS 恢复为 5 个实际分区（`u-boot`、`others`、`parameter tags`、`kernel`、`ubi`），没有 `whole flash`、`u-boot-env`、`bootweb` 节点。用当前源码新编的固件请按 **5 分区**处理，bootstrap 走 `kexec`；不要按 6 分区/`whole flash` 流程操作。
+> **2026-12-12 基线已同步 upstream**：`zte133-openwrt` 已 fast-forward 到最新主线，F7005 DTS 仍为 5 个实际分区（`u-boot`、`others`、`parameter tags`、`kernel`、`ubi`），没有 `whole flash`、`u-boot-env`、`bootweb` 节点。用当前源码新编的固件请按 **5 分区**处理，bootstrap 走 `kexec`；不要按 6 分区/`whole flash` 流程操作。不要再回退到旧提交，直接使用主线即可。
 
 ## 仓库内容
 
@@ -38,16 +38,16 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 
 | 用途 | 文件 | 大小 | sha256 |
 | --- | --- | --- | --- |
-| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 136,320 B | `64e339c6…21a0541` |
-| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 136,384 B | `400315cb…a76db07` |
-| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 136,384 B | `400315cb…a76db07` |
+| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 132,584 B | `1c43d867…3b2861a` |
+| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 132,648 B | `fdff645d…0176bfc` |
+| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 132,648 B | `fdff645d…0176bfc` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级 / bootweb 通用） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5d07fb42…b5863c49` |
 
 `bootweb.bin` 与 `sysupgrade.bin` 现在可以共用同一份标准 `sysupgrade.bin`：bootweb 遇到裸 squashfs root 会现场生成 `rootfs.ubi`，遇到预构建 UBI 则原样写入。Linux 侧 `sysupgrade` 继续使用同一份包。
 
-> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `400315cb…a76db07`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。页面“设备信息”里的“版本”字段显示 bootweb 版本（当前 `2026.12.01`）。
+> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `fdff645d…0176bfc`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。页面“设备信息”里的“版本”字段显示 bootweb 版本（当前 `2026.12.12`）。
 
 ## 开启 telnet（设备未开启时）
 

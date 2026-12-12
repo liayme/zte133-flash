@@ -520,6 +520,17 @@ static int bw_f7005_is_bad(void *context, uint32_t offset) {
  * write build (the one that can actually change flash) unlocks a real reset. */
 static int bw_f7005_reboot(void *context) {
     (void)context;
+    /* The external GPY211C has no hard reset line. Leaving it in an active
+     * SGMII/2500BASE-X state across a hot PSCI reset can wedge the link, so
+     * halt the vendor MAC and hand the LED/PHY registers back first. */
+    if (bw_eth && bw_eth->state) {
+        uint64_t fn = (uint64_t)(uintptr_t)bw_eth->halt;
+        if (fn >= BW_IMAGE_START && fn < BW_IMAGE_END)
+            bw_ub_call((uintptr_t)fn, (uintptr_t)bw_eth, 0, 0, 0, 0, 0,
+                       &bw_gd_ptr);
+        bw_eth->state = 0;
+    }
+    bw_led_shutdown();
     bw_log_text("[bootweb] resetting via PSCI SYSTEM_RESET\r\n");
     __asm__ volatile("dsb sy; isb" ::: "memory");
     bw_psci_system_reset();

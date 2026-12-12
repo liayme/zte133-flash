@@ -33,4 +33,7 @@ int bw_vendor_attach(struct bw_platform *, int argc, char *const argv[]);
  * + eth start. A normal boot runs probe only to inspect the env block. */
 int bw_vendor_probe(struct bw_platform *);
 int bw_vendor_net(struct bw_platform *);
+/* entry.c: stop the status blink and restore every claimed GPIO/mux/PHY
+ * register. The vendor reboot hook calls this before PSCI SYSTEM_RESET. */
+void bw_led_shutdown(void);
 #endif
