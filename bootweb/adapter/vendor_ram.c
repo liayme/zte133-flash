@@ -508,7 +508,8 @@ static int bw_f7005_is_bad(void *context, uint32_t offset) {
     uint64_t fn;
     int rc;
     (void)context;
-    if (!bw_mtd) return -1;
+    if (!bw_mtd || offset >= BW_FLASH_SIZE || (offset & (BW_ERASE_SIZE - 1u)))
+        return -1;
     fn = *(volatile uint64_t *)((uintptr_t)bw_mtd + BW_MTD_BLOCK_BAD);
     if (fn < BW_IMAGE_START || fn >= BW_IMAGE_END) return -1;
     rc = (int)bw_ub_call((uintptr_t)fn, (uintptr_t)bw_mtd,

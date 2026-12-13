@@ -13,6 +13,11 @@ class SparseNand:
         self.blocks = {off: bytearray(boot[off:off + ERASE_SIZE])
                        for off in range(0, len(boot), ERASE_SIZE)}
         self.bad, self.fail_erase, self.fail_write, self.fail_read = set(), set(), set(), set()
+        # Model BBT updates after the one-shot preflight. These fixtures let
+        # the tests distinguish a cached bad[] snapshot from live queries.
+        self.new_bad_after_preflight = set()
+        self.new_bad_after_erase = set()
+        self.bad_queries = {}
         self.corrupt_readback = None
         self.mutate_protected = False
         self.events, self.errors = [], []
@@ -38,6 +43,9 @@ class SparseNand:
         return bytes(out)
 
     def _bad(self, ctx, off):
+        self.bad_queries[off] = self.bad_queries.get(off, 0) + 1
+        if off in self.new_bad_after_preflight and self.bad_queries[off] > 1:
+            self.bad.add(off)
         return int(off in self.bad)
 
     def _read(self, ctx, off, dest, size):
@@ -72,6 +80,9 @@ class SparseNand:
         try:
             if off % ERASE_SIZE or not self.writable(off, ERASE_SIZE) or off in self.bad:
                 raise ValueError("protected/bad/misaligned erase")
+            if off in self.new_bad_after_erase:
+                self.bad.add(off)
+                return -1
             if off in self.fail_erase:
                 return -1
             with self.lock:

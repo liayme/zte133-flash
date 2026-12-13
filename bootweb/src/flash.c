@@ -34,6 +34,23 @@ static int protected_hash(const struct bw_port *p,uint32_t layout,uint8_t *scrat
     for(i=0;i<count;i++)if(hash_flash(p,r[i].offset,r[i].size,scratch,out[i]))return -1;
     return 0;
 }
+/* The bad-block table can change after preflight. Always query the physical
+ * byte offset immediately before an operation, and retain live discoveries so
+ * erase/write/readback all use the same logical-to-physical mapping. */
+static int live_bad(const struct bw_port *p,uint32_t off,uint8_t *bad) {
+    int b;
+    kick(p);b=p->is_bad(p->context,off);
+    if(b<0||b>1)return -1;
+    if(b)bad[off/BW_ERASE_SIZE]=1;
+    return b;
+}
+static int enough_good_blocks(const struct bw_span *s,const uint8_t *bad,size_t done) {
+    uint32_t off,available=0;
+    for(off=s->offset+(uint32_t)(done/BW_ERASE_SIZE)*BW_ERASE_SIZE;
+        off<s->offset+s->capacity;off+=BW_ERASE_SIZE)
+        if(!bad[off/BW_ERASE_SIZE])available+=BW_ERASE_SIZE;
+    return (size_t)s->length-done<=available;
+}
 static int allowed(const struct bw_span *s,uint32_t off,uint32_t n,const struct bw_layout_info *li) {
     struct region r[4];unsigned i,count;
     if(!n||off<s->offset||off>s->offset+s->capacity||n>s->offset+s->capacity-off)return 0;
@@ -104,17 +121,33 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
         const char *expect=s->sha256;
         progress(p,"erase",0,s->capacity);
         for(off=s->offset;off<s->offset+s->capacity;off+=BW_ERASE_SIZE) {
-            if(!bad[off/BW_ERASE_SIZE]) {
+            int b=live_bad(p,off,bad);
+            if(b<0) {bw_fail(error,"bad-block query failed before erase");goto audit;}
+            if(!b) {
                 if(!allowed(s,off,BW_ERASE_SIZE,li)||p->erase(p->context,off)) {
-                    bw_fail(error,"NAND erase failed; no automatic retry/success");goto audit;
+                    /* A failed erase is NOT proof of a bad block. Skip it only
+                     * if a fresh driver query now reports it as bad. */
+                    b=live_bad(p,off,bad);
+                    if(b<0) {bw_fail(error,"bad-block query failed after erase error");goto audit;}
+                    if(!b) {bw_fail(error,"NAND erase failed; block is not marked bad");goto audit;}
                 }
+            }
+            if(b&&!enough_good_blocks(s,bad,0)) {
+                bw_fail(error,"new bad blocks leave insufficient good NAND capacity");goto audit;
             }
             progress(p,"erase",off-s->offset+BW_ERASE_SIZE,s->capacity);
         }
         progress(p,"write",0,(uint32_t)s->length);
         if(stream)bw_hash_init(&h); /* expected digest of the generated stream */
         for(off=s->offset;off<s->offset+s->capacity&&done<s->length;off+=BW_ERASE_SIZE) {
-            if(bad[off/BW_ERASE_SIZE])continue;
+            int b=live_bad(p,off,bad);
+            if(b<0) {bw_fail(error,"bad-block query failed before write");goto audit;}
+            if(b) {
+                if(!enough_good_blocks(s,bad,done)) {
+                    bw_fail(error,"new bad blocks leave insufficient good NAND capacity");goto audit;
+                }
+                continue;
+            }
             if(stream) {
                 bw_ubi_plan_peb(&ubi_plan,(uint32_t)(done/BW_ERASE_SIZE),scratch);
                 bw_hash_add(&h,scratch,BW_ERASE_SIZE);

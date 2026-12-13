@@ -568,6 +568,38 @@ class F7005Tests(EngineHarness, unittest.TestCase):
         self.assertIn("native layout gate is locked", error)
         self.assertEqual(nand.events, [])
 
+    def test_new_badblock_after_preflight_is_skipped_live(self):
+        p = sys_parts_f7005()
+        p["rootfs.ubi"] = squashfs(300000)
+        data = system(p, prefix=F7005_PREFIX)
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        failed_block = 0x7d40000
+        nand.new_bad_after_preflight.add(failed_block)
+        rc, error = self.execute(data, nand, "f7005")
+        self.assertEqual(rc, 0, error)
+        self.assertGreaterEqual(nand.bad_queries[failed_block], 2)
+        self.assertNotIn(("erase", failed_block), nand.events)
+        self.assertFalse(any(op == "write" and failed_block <= off < failed_block + 0x20000
+                             for op, off in nand.events))
+        self.assertEqual(nand.read(0x1700000, 4), b"UBI#")
+
+    def test_erase_failure_is_skipped_only_when_driver_now_reports_bad(self):
+        for late_bad in (False, True):
+            with self.subTest(late_bad=late_bad):
+                p = sys_parts_f7005()
+                p["rootfs.ubi"] = squashfs(300000)
+                data = system(p, prefix=F7005_PREFIX)
+                nand = SparseNand(nand_seed_f7005(), layout="f7005")
+                failed_block = 0x7d40000
+                if late_bad:
+                    nand.new_bad_after_erase.add(failed_block)
+                else:
+                    nand.fail_erase.add(failed_block)
+                rc, error = self.execute(data, nand, "f7005")
+                self.assertEqual(rc, 0 if late_bad else -1, error)
+                if not late_bad:
+                    self.assertIn("NAND erase failed", error)
+
 
 class TaskTests(EngineHarness, unittest.TestCase):
     def prepare(self, data):
@@ -854,6 +886,15 @@ class SourceTests(unittest.TestCase):
         self.assertIn("D4 per-boot random token", source)
         self.assertIn("p->upload_capacity = sizeof(bw_upload);", source)
         self.assertIn("0x82000000ull", source)
+
+    def test_f7005_badblock_query_uses_byte_offsets(self):
+        source = (ROOT / "adapter/vendor_ram.c").read_text(encoding="utf-8")
+        start = source.index("static int bw_f7005_is_bad(")
+        body = source[start:source.index("\n}", start)]
+        self.assertIn("uint32_t offset", body)
+        self.assertIn("(uint64_t)offset", body)
+        self.assertNotIn("block * BW_ERASE_SIZE", body)
+        self.assertIn("offset & (BW_ERASE_SIZE - 1u)", body)
 
     def test_vendor_ram_reset_and_write_entries_are_measured(self):
         source = (ROOT / "adapter/vendor_ram.c").read_text()
