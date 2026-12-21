@@ -23,6 +23,11 @@ struct bw_platform {
     void (*poll)(void *);
     uint64_t (*milliseconds)(void *);
     int (*reboot)(void *);
+    /* Optional bootweb self-update slot. The callbacks accept ONLY this exact
+     * erase-aligned range; the normal firmware window stays locked. */
+    uint32_t self_offset, self_size;
+    int (*self_erase)(void *, uint32_t block);
+    int (*self_write)(void *, uint32_t offset, const void *page);
     /* Optional serial-side exit for RAM trials, checked only BETWEEN tasks.
      * No HTTP route exposes this. Never abandons an accepted flash task. */
     int (*stop_requested)(void *);

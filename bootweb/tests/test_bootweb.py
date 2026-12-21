@@ -17,7 +17,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from host.core import Core, EnvStatus, LAYOUTS, Result, Task, ValidationError
+from host.core import Core, EnvStatus, LAYOUTS, Result, SelfPort, Task, ValidationError
 from host.simulator import SparseNand
 from fixtures import (BOARD, F7005_BOARD, F7005_PREFIX, PREFIX, SG350H_BOARD,
                       SG350H_PREFIX, UBI_BOOTARGS, boot, fdt_f7005, fit, meta,
@@ -829,6 +829,68 @@ class EntryTests(unittest.TestCase):
             self.assertEqual(core.lib.bw_reset_entry(C.byref(io)), expected)
             if not verified:
                 self.assertEqual(reads[0], 0)
+
+
+class SelfUpdateTests(EngineHarness, unittest.TestCase):
+    SLOT = 0x4C0000
+
+    @staticmethod
+    def image(payload=b"bootweb-self-test" * 64, name=b"bootweb-f7005", load=0x93000000):
+        hdr = struct.pack(">IIIIIIIBBBB32s", 0x27051956, 0, 0, len(payload), load, load,
+                          zlib.crc32(payload) & 0xffffffff, 0x11, 0x16, 0x01, 0x00,
+                          name.ljust(32, b"\x00"))
+        hdr = hdr[:4] + struct.pack(">I", zlib.crc32(hdr) & 0xffffffff) + hdr[8:]
+        return hdr + payload
+
+    def port(self, nand):
+        c = nand.callbacks
+        return SelfPort(None, self.SLOT, 0x40000, c[0], c[1], c[2], c[3], c[5])
+
+    def test_valid_image_is_written_and_readback_verified(self):
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        nand.self_slot = (self.SLOT, 0x40000)
+        nand.place(self.SLOT, b"\x00" * 0x40000)
+        img, error = self.image(), C.create_string_buffer(192)
+        name = C.create_string_buffer(33)
+        sp = self.port(nand)
+        rc = self.core.lib.bw_self_check(C.byref(sp), img, len(img), b"bootweb-f7005", name, error)
+        self.assertEqual(rc, 0, error.value.decode())
+        self.assertEqual(name.value, b"bootweb-f7005")
+        rc = self.core.lib.bw_self_apply(C.byref(sp), img, len(img),
+                                         C.create_string_buffer(0x20000), 0x20000, error)
+        self.assertEqual(rc, 0, error.value.decode())
+        self.assertEqual(nand.read(self.SLOT, len(img)), img)
+        self.assertEqual(nand.read(self.SLOT + len(img), 16), b"\xff" * 16)
+        self.assertEqual(nand.errors, [])
+
+    def test_wrong_board_or_bad_slot_is_refused_before_erase(self):
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        nand.self_slot = (self.SLOT, 0x40000)
+        img, error = self.image(), C.create_string_buffer(192)
+        sp = self.port(nand)
+        rc = self.core.lib.bw_self_check(C.byref(sp), img, len(img), b"bootweb-sg350h",
+                                         C.create_string_buffer(33), error)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("another board", error.value.decode())
+        nand.bad.add(self.SLOT)
+        rc = self.core.lib.bw_self_apply(C.byref(sp), img, len(img),
+                                         C.create_string_buffer(0x20000), 0x20000, error)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("bad block", error.value.decode())
+        self.assertEqual(nand.events, [])
+
+    def test_oversized_or_foreign_uimage_is_rejected(self):
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        nand.self_slot = (self.SLOT, 0x40000)
+        sp, error = self.port(nand), C.create_string_buffer(192)
+        kernel = self.image(load=0x80200000)
+        rc = self.core.lib.bw_self_check(C.byref(sp), kernel, len(kernel), b"bootweb-f7005",
+                                         C.create_string_buffer(33), error)
+        self.assertNotEqual(rc, 0)
+        big = self.image(payload=b"x" * 0x40000)
+        rc = self.core.lib.bw_self_check(C.byref(sp), big, len(big), b"bootweb-f7005",
+                                         C.create_string_buffer(33), error)
+        self.assertNotEqual(rc, 0)
 
 
 class SourceTests(unittest.TestCase):

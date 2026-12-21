@@ -16,7 +16,7 @@
 #define BW_BOARD_F7005 "zte_f7005mv3"
 #define BW_BOARD_SG350H "star_sg350h"
 /* Displayed on the recovery page and /api/state; bump for every test build. */
-#define BW_VERSION "2026.12.21"
+#define BW_VERSION "2026.12.22"
 #define BW_FDT_F7005 "zte,f7005mv3"
 #define BW_FDT_SG350H "star,sg350h"
 /* Test builds define BW_TEST_BASE so bw_test_build() refuses to load them as
@@ -190,6 +190,25 @@ BW_API int bw_task_confirm(struct bw_task *, uint64_t id, const char *digest,
                            const char *token);
 BW_API int bw_task_cancel(struct bw_task *, const char *token);
 BW_API int bw_task_run(struct bw_task *, const struct bw_port *, void *, size_t);
+
+/* Bootweb updates its own NAND slot while the running copy stays in RAM.
+ * The image must be a legacy uImage linked for 0x93000000, fit the slot, and
+ * carry the board's bootweb name. Blocks are never skipped: a bootable image
+ * has to stay contiguous, so a bad block aborts before the first erase. */
+struct bw_self_port {
+    void *context;
+    uint32_t offset, size;                 /* bootweb slot; size is erase-aligned */
+    int (*is_bad)(void *, uint32_t block);
+    int (*read)(void *, uint32_t offset, void *dst, size_t len);
+    int (*erase)(void *, uint32_t block);
+    int (*write_page)(void *, uint32_t offset, const void *page);
+    void (*poll)(void *);                  /* optional watchdog/ethernet keepalive */
+};
+BW_API int bw_self_check(const struct bw_self_port *, const void *image, size_t length,
+                         const char *name_prefix, char name[33],
+                         char error[BW_ERROR_SIZE]);
+BW_API int bw_self_apply(const struct bw_self_port *, const void *image, size_t length,
+                         void *scratch, size_t scratch_bytes, char error[BW_ERROR_SIZE]);
 
 /* Header-only HTTP parser. Body bytes are fed separately, never interpreted as
  * headers. No chunked bodies, multipart, pipelining or keep-alive are accepted. */

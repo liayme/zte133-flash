@@ -75,6 +75,12 @@ class Port(C.Structure):
                 ("watchdog", WATCH), ("progress", PROGRESS)]
 
 
+class SelfPort(C.Structure):
+    _fields_ = [("context", C.c_void_p), ("offset", C.c_uint32), ("size", C.c_uint32),
+                ("is_bad", BAD), ("read", READ), ("erase", ERASE),
+                ("write_page", WRITE), ("poll", WATCH)]
+
+
 class Core:
     def __init__(self, *, testing=False):
         suffix = ".dll" if sys.platform == "win32" else ".so"
@@ -96,6 +102,8 @@ class Core:
             "bw_execute": ([C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.POINTER(Port), C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_env_check": ([C.POINTER(Port), C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_void_p], C.c_int),
             "bw_env_check_at": ([C.POINTER(Port), C.c_uint32, C.c_uint32, C.c_void_p, C.c_size_t, C.POINTER(EnvStatus), C.c_int, C.c_void_p], C.c_int),
+            "bw_self_check": ([C.POINTER(SelfPort), C.c_void_p, C.c_size_t, C.c_char_p, C.c_char_p, C.c_void_p], C.c_int),
+            "bw_self_apply": ([C.POINTER(SelfPort), C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.c_void_p], C.c_int),
             "bw_task_init": ([C.POINTER(Task), C.c_void_p, C.c_size_t, C.c_char_p, C.c_uint32, C.c_char_p], C.c_int),
             "bw_task_begin": ([C.POINTER(Task), C.c_size_t, C.c_uint64], C.c_int),
             "bw_task_feed": ([C.POINTER(Task), C.c_void_p, C.c_size_t], C.c_int),

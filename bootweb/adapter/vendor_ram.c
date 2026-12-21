@@ -166,6 +166,14 @@ _Static_assert(__builtin_offsetof(struct bw_ub_erase_info, next) == 0x50, "erase
 #define BW_ROOT_START  0x1700000u
 #define BW_ROOT_END    0x10000000u
 #endif
+/* bootweb's own slot. Self-update may rewrite ONLY this range, and only
+ * while the running image is resident in RAM. */
+#ifdef BW_SG350H
+#define BW_SELF_OFFSET 0x47C0000u
+#else
+#define BW_SELF_OFFSET 0x4C0000u
+#endif
+#define BW_SELF_SIZE   0x40000u
 #endif
 
 static void bw_copy_bytes(void *dst, const void *src, size_t n) {
@@ -734,6 +742,21 @@ static int bw_f7005_write_checked(void *context, uint32_t offset, const void *pa
     if (!bw_write_in_window(offset, BW_PAGE_SIZE)) return -1;
     return bw_f7005_write_page(offset, page);
 }
+/* Self-update callbacks: the exact bootweb slot, nothing else. */
+static int bw_self_range(uint32_t offset, uint32_t length) {
+    uint64_t end = (uint64_t)offset + length;
+    return offset >= BW_SELF_OFFSET && end <= BW_SELF_OFFSET + BW_SELF_SIZE;
+}
+static int bw_self_erase_checked(void *context, uint32_t block) {
+    (void)context;
+    if (!bw_mtd || (block & (BW_ERASE_SIZE - 1u)) || !bw_self_range(block, BW_ERASE_SIZE)) return -1;
+    return bw_f7005_erase_block(block);
+}
+static int bw_self_write_checked(void *context, uint32_t offset, const void *page) {
+    (void)context;
+    if (!bw_mtd || (offset & (BW_PAGE_SIZE - 1u)) || !bw_self_range(offset, BW_PAGE_SIZE)) return -1;
+    return bw_f7005_write_page(offset, page);
+}
 #endif
 
 /* ---- Ethernet: measured driver callbacks, RAM-only RX hook for one recv ---- */
@@ -1062,6 +1085,10 @@ int bw_vendor_probe(struct bw_platform *p) {
     p->nand.capabilities = BW_WRITE_CAPS;
     p->nand.erase = bw_f7005_erase_checked;
     p->nand.write_page = bw_f7005_write_checked;
+    p->self_offset = BW_SELF_OFFSET;
+    p->self_size = BW_SELF_SIZE;
+    p->self_erase = bw_self_erase_checked;
+    p->self_write = bw_self_write_checked;
     p->reboot = bw_f7005_reboot;
     bw_progress(p, "attach-readwrite: kernel+root install unlocked", 0, 0);
 #else

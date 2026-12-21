@@ -15,6 +15,10 @@ struct server {
     struct bw_env_status env;
     uint32_t env_known;
     uint32_t base_known;
+    size_t self_len;
+    uint32_t self_ready;
+    char self_sha[65];
+    char self_name[33];
 };
 struct output {char data[3072];size_t n;int overflow;};
 static void append(struct output *o,const char *s) {
@@ -80,6 +84,14 @@ static void state(struct server *s,int fd,int code) {
     /* The UBI stream is generated PEB by PEB while writing, so the package is
      * only limited by the upload buffer; the 233 MiB root partition is larger. */
     append(&o,",\"max_squashfs_package\":");number(&o,(uint32_t)s->p->upload_capacity);
+    append(&o,",\"self_supported\":");
+    append(&o,(s->p->self_erase&&s->p->self_write&&s->p->self_size)?"true":"false");
+    append(&o,",\"self_size\":");number(&o,s->p->self_size);
+    append(&o,",\"self_ready\":");append(&o,s->self_ready?"true":"false");
+    if(s->self_ready) {
+        append(&o,",\"self_sha256\":\"");append(&o,s->self_sha);
+        append(&o,"\",\"self_name\":\"");append(&o,s->self_name);append(&o,"\"");
+    }
     append(&o,",\"can_confirm\":");append(&o,enabled(s)?"true":"false");
     append(&o,",\"can_reboot\":");append(&o,s->task.state==BW_QUEUED||s->task.state==BW_WRITING||
         !s->p->reboot||(s->p->nand.capabilities&BW_REQUIRED)!=BW_REQUIRED?"false":"true");
@@ -97,6 +109,26 @@ static void state(struct server *s,int fd,int code) {
     append(&o,"}");
     if(o.overflow) {const char msg[]="{\"error\":\"status buffer limit\"}";reply(s,fd,409,"application/json",msg,sizeof(msg)-1);}
     else reply(s,fd,code,"application/json; charset=utf-8",o.data,o.n);
+}
+static int bad(void *,uint32_t);
+static int read_nand(void *,uint32_t,void *,size_t);
+static void watchdog(void *);
+static int self_erase(void *v,uint32_t off) {
+    struct server *s=v;return s->p->self_erase(s->p->context,off);
+}
+static int self_write(void *v,uint32_t off,const void *page) {
+    struct server *s=v;return s->p->self_write(s->p->context,off,page);
+}
+static const char *self_prefix(const struct server *s) {
+    return s->p->layout==BW_LAYOUT_SG350H?"bootweb-sg350h":"bootweb-f7005";
+}
+static int self_port(struct server *s,struct bw_self_port *sp) {
+    if(!s->p->self_erase||!s->p->self_write||!s->p->self_size)return -1;
+    bw_zero(sp,sizeof(*sp));
+    sp->context=s;sp->offset=s->p->self_offset;sp->size=s->p->self_size;
+    sp->is_bad=bad;sp->read=read_nand;sp->erase=self_erase;
+    sp->write_page=self_write;sp->poll=watchdog;
+    return 0;
 }
 static void reject(struct server *s,int fd,const char *msg) {
     struct output o;bw_zero(&o,sizeof(o));append(&o,"{\"error\":\"");append(&o,msg);append(&o,"\"}");reply(s,fd,409,"application/json",o.data,o.n);
@@ -130,6 +162,46 @@ static void serve_one(struct server *s,int fast) {
             bw_task_feed(&s->task,s->task.buffer+s->task.received,(size_t)z);s->p->poll(s->p->context);
         }
         bw_task_finish(&s->task);state(s,fd,s->task.state==BW_READY?200:409);
+    } else if(bw_string(r.path,"/api/self")&&r.length) {
+        struct bw_self_port sp;char name[33],self_error[BW_ERROR_SIZE];size_t at=0,want=(size_t)r.length;
+        self_error[0]=0;
+        if(!enabled(s)||self_port(s,&sp)) {reject(s,fd,"bootweb self-update is not available");goto close;}
+        if(s->task.state==BW_RECEIVING||s->task.state==BW_VALIDATING||s->task.state==BW_READY) {
+            reject(s,fd,"firmware task staged; cancel it first");goto close;
+        }
+        if(want>s->p->self_size||want>s->p->upload_capacity) {reject(s,fd,"bootweb image exceeds its slot");goto close;}
+        deadline=s->p->milliseconds(s->p->context)+60000u;
+        while(at<want) {
+            int z;
+            if(s->p->milliseconds(s->p->context)>=deadline)goto close;
+            z=s->p->recv(s->p->context,fd,s->p->upload+at,want-at,5000);
+            if(z<=0||(size_t)z>want-at)goto close;
+            at+=(size_t)z;s->p->poll(s->p->context);
+        }
+        if(bw_self_check(&sp,s->p->upload,want,self_prefix(s),name,self_error)) {
+            reject(s,fd,self_error);goto close;
+        }
+        s->self_len=want;s->self_ready=1;bw_copy(s->self_name,name,33);
+        bw_sha256(s->p->upload,want,s->self_sha);
+        state(s,fd,200);
+    } else if(bw_string(r.path,"/api/self/apply")&&r.length==0) {
+        struct bw_self_port sp;struct output o;char self_error[BW_ERROR_SIZE],name[33];
+        self_error[0]=0;
+        if(!s->self_ready) {reject(s,fd,"no bootweb image staged");goto close;}
+        if(!enabled(s)||self_port(s,&sp)) {reject(s,fd,"bootweb self-update is not available");goto close;}
+        /* The staging buffer is shared with firmware uploads, so verify the
+         * bytes that are about to be written instead of trusting the earlier
+         * check. */
+        if(bw_self_check(&sp,s->p->upload,s->self_len,self_prefix(s),name,self_error)) {
+            s->self_ready=0;reject(s,fd,self_error);goto close;
+        }
+        if(bw_self_apply(&sp,s->p->upload,s->self_len,s->p->scratch,s->p->scratch_capacity,self_error)) {
+            reject(s,fd,self_error);goto close;
+        }
+        s->self_ready=0;
+        bw_zero(&o,sizeof(o));append(&o,"{\"self\":\"installed\",\"sha256\":\"");
+        append(&o,s->self_sha);append(&o,"\"}");
+        reply(s,fd,200,"application/json",o.data,o.n);
     } else if(bw_string(r.path,"/api/confirm")) {
         size_t at=0,split=0;uint64_t id=0;
         if(!enabled(s)||r.length>=sizeof(body)||r.length<67) {reject(s,fd,"write evidence gates locked / invalid confirmation");goto close;}

@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [ROOT / "src" / (name + ".c") for name in
-           ("hash", "json", "fdt", "layout", "package", "ubi", "flash", "env", "task", "http", "entry_gate")]
+           ("hash", "json", "fdt", "layout", "package", "ubi", "flash", "env", "task", "self", "http", "entry_gate")]
 def lwip_sources(path):
     core = [path / ("core/" + x + ".c") for x in
             ("init", "def", "inet_chksum", "ip", "mem", "memp", "netif", "pbuf",

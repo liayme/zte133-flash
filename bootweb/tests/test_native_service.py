@@ -7,18 +7,30 @@ import ctypes as C
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from host.platform import ACCEPT, CLOSE, INIT, LISTEN, NOW, POLL, RECV, SEND, Platform
+from host.core import ERASE, WRITE
 from host.simulator import SparseNand
 from fixtures import (F7005_PREFIX, nand_seed, sys_parts_f7005, system)
 
+SELF_SLOT, SELF_SIZE = 0x4C0000, 0x40000
+
+
+def self_image(payload=b"bootweb-self-test" * 64, name=b"bootweb-f7005"):
+    head = struct.pack(">IIIIIIIBBBB32s", 0x27051956, 0, 0, len(payload),
+                       0x93000000, 0x93000000, zlib.crc32(payload), 0x11, 0x16, 0x01, 0x00,
+                       name.ljust(32, b"\x00"))
+    return head[:4] + struct.pack(">I", zlib.crc32(head)) + head[8:] + payload
+
 
 class MemoryHTTP:
-    def __init__(self, lib, *, capabilities=0):
+    def __init__(self, lib, *, capabilities=0, self_slot=False):
         self.lib = lib
         self.nand = SparseNand(nand_seed(), capabilities=capabilities,
                                progress=self.progress, layout="f7005")
@@ -33,10 +45,15 @@ class MemoryHTTP:
         self.on_progress = lambda phase, done, total: None
         self.callbacks = (LISTEN(self.listen), ACCEPT(self.accept), RECV(self.recv), SEND(self.send),
                           CLOSE(self.close), POLL(self.poll), NOW(lambda ctx: self.clock),
-                          INIT(self.reboot), INIT(self.stop))
+                          INIT(self.reboot))
+        if self_slot:
+            self.nand.self_slot = (SELF_SLOT, SELF_SIZE)
+            port = (SELF_SLOT, SELF_SIZE, self.nand.callbacks[2], self.nand.callbacks[3])
+        else:
+            port = (0, 0, ERASE(0), WRITE(0))
         self.platform = Platform(self.nand.port, None, C.addressof(self.upload), len(self.upload),
                                  C.addressof(self.scratch), len(self.scratch), self.token.encode(),
-                                 0, *self.callbacks)
+                                 0, *self.callbacks, *port, INIT(self.stop))
 
     def add(self, method, path, body=b"", *, declared=None, host="192.168.9.1", origin=None,
             token=None, disconnect_reply=False):
@@ -237,6 +254,37 @@ class NativeServiceTests(unittest.TestCase):
         self.assertFalse(transport.responses[0]["body"]["can_reboot"])
         self.assertEqual(transport.responses[1]["status"], 409)
         self.assertEqual(transport.reboots, 0)
+
+    def test_self_update_is_reported_and_gated_without_slot_hooks(self):
+        transport = MemoryHTTP(self.lib, capabilities=0xff)
+        transport.add("GET", "/api/state")
+        transport.add("POST", "/api/self", b"\x27\x05\x19\x56" + b"\x00" * 60)
+        self.assertEqual(transport.run(), 0)
+        self.assertFalse(transport.responses[0]["body"]["self_supported"])
+        self.assertFalse(transport.responses[0]["body"]["self_ready"])
+        self.assertEqual(transport.responses[1]["status"], 409)
+        self.assertIn("not available", transport.responses[1]["body"]["error"])
+
+    def test_staged_self_image_is_revalidated_before_apply(self):
+        # The staging buffer is shared with firmware uploads: overwriting it
+        # after a successful self-check must not erase the live bootweb slot.
+        transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)
+        image = self_image()
+        transport.add("POST", "/api/self", image)
+        transport.add("GET", "/api/state")
+        transport.add("POST", "/api/upload", system())
+        transport.add("POST", "/api/self/apply")
+        transport.add("GET", "/api/state")
+        self.assertEqual(transport.run(), 0)
+        replies = transport.responses
+        self.assertTrue(replies[1]["body"]["self_supported"])
+        self.assertTrue(replies[1]["body"]["self_ready"])
+        self.assertEqual(replies[1]["body"]["self_name"], "bootweb-f7005")
+        self.assertEqual(replies[1]["body"]["self_sha256"], hashlib.sha256(image).hexdigest())
+        self.assertEqual(replies[3]["status"], 409)
+        self.assertIn("uImage", replies[3]["body"]["error"])
+        self.assertFalse(replies[4]["body"]["self_ready"])
+        self.assertEqual(transport.nand.events, [])
 
     def test_layout_targets_and_env_are_f7005(self):
         transport = MemoryHTTP(self.lib, capabilities=0xff)

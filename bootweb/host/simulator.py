@@ -19,6 +19,8 @@ class SparseNand:
         self.new_bad_after_erase = set()
         self.bad_queries = {}
         self.corrupt_readback = None
+        # Opt-in window for bootweb self-update tests (e.g. (0x4c0000, 0x40000)).
+        self.self_slot = None
         self.mutate_protected = False
         self.events, self.errors = [], []
         self.lock = threading.RLock()
@@ -73,6 +75,8 @@ class SparseNand:
                 self.blocks[offset + at] = bytearray(chunk.ljust(ERASE_SIZE, b"\xff"))
 
     def writable(self, off, size):
+        if self.self_slot and self.self_slot[0] <= off and off + size <= self.self_slot[0] + self.self_slot[1]:
+            return True
         return (0x700000 <= off and off + size <= 0x1700000 or
                 0x1700000 <= off and off + size <= FLASH_SIZE)
 

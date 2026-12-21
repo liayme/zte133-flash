@@ -1,6 +1,6 @@
 """ctypes transport ABI for in-memory tests. No hardware adapter is provided."""
 import ctypes as C
-from .core import Port
+from .core import Port, ERASE, WRITE
 
 INIT = C.CFUNCTYPE(C.c_int, C.c_void_p)
 NOW = C.CFUNCTYPE(C.c_uint64, C.c_void_p)
@@ -17,4 +17,6 @@ class Platform(C.Structure):
                 ("upload_capacity", C.c_size_t), ("scratch", C.c_void_p), ("scratch_capacity", C.c_size_t),
                 ("token", C.c_char * 65), ("layout", C.c_uint32), ("listen", LISTEN),
                 ("accept", ACCEPT), ("recv", RECV), ("send", SEND), ("close", CLOSE),
-                ("poll", POLL), ("milliseconds", NOW), ("reboot", INIT), ("stop_requested", INIT)]
+                ("poll", POLL), ("milliseconds", NOW), ("reboot", INIT),
+                ("self_offset", C.c_uint32), ("self_size", C.c_uint32),
+                ("self_erase", ERASE), ("self_write", WRITE), ("stop_requested", INIT)]
