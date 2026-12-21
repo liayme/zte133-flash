@@ -36,9 +36,12 @@ static int protected_hash(const struct bw_port *p,uint32_t layout,uint8_t *scrat
 }
 /* The bad-block table can change after preflight. Always query the physical
  * byte offset immediately before an operation, and retain live discoveries so
- * erase/write/readback all use the same logical-to-physical mapping. */
+ * erase/write/readback all use the same logical-to-physical mapping. A block
+ * marked bad here is sticky for the rest of the run, including blocks whose
+ * erase failed while the driver still reports them good. */
 static int live_bad(const struct bw_port *p,uint32_t off,uint8_t *bad) {
     int b;
+    if(bad[off/BW_ERASE_SIZE])return 1;
     kick(p);b=p->is_bad(p->context,off);
     if(b<0||b>1)return -1;
     if(b)bad[off/BW_ERASE_SIZE]=1;
@@ -124,16 +127,18 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
             int b=live_bad(p,off,bad);
             if(b<0) {bw_fail(error,"bad-block query failed before erase");goto audit;}
             if(!b) {
-                if(!allowed(s,off,BW_ERASE_SIZE,li)||p->erase(p->context,off)) {
-                    /* A failed erase is NOT proof of a bad block. Skip it only
-                     * if a fresh driver query now reports it as bad. */
-                    b=live_bad(p,off,bad);
-                    if(b<0) {bw_fail(error,"bad-block query failed after erase error");goto audit;}
-                    if(!b) {bw_fail(error,"NAND erase failed; block is not marked bad");goto audit;}
+                if(!allowed(s,off,BW_ERASE_SIZE,li)) {
+                    bw_fail(error,"erase outside the allowed flash window");goto audit;
+                }
+                if(p->erase(p->context,off)) {
+                    /* Treat the block as bad for this run even when the
+                     * driver's BBT still calls it good: retrying forever
+                     * would make a worn block impossible to flash past. */
+                    bad[off/BW_ERASE_SIZE]=1;b=1;
                 }
             }
             if(b&&!enough_good_blocks(s,bad,0)) {
-                bw_fail(error,"new bad blocks leave insufficient good NAND capacity");goto audit;
+                bw_fail(error,"bad blocks leave insufficient good NAND capacity");goto audit;
             }
             progress(p,"erase",off-s->offset+BW_ERASE_SIZE,s->capacity);
         }

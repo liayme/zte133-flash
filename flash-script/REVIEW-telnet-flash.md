@@ -17,7 +17,7 @@ bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，�
 | 服务地址 | `192.168.9.1:80`，电脑设为 `192.168.9.2/24`，无 DHCP |
 | 写窗口 | kernel `0x700000`（16 MiB）+ ubi `0x1700000`（233 MiB）；其余分区不写 |
 | 设备指纹 | flash `0x0..0x20000` 的 SHA256，编译进 bootweb；不匹配则服务不启动 |
-| 当前镜像 | `bootweb-f7005-ubi.img` 134,120 B，sha256 `ce54132d…94afb45`，CRC32 `0x9ab003d9`，版本 `2026.12.13` |
+| 当前镜像 | `bootweb-f7005-ubi.img` 134,104 B，sha256 `dd9897e2…f35378f7`，CRC32 `0x09a4a04f`，版本 `2026.12.21` |
 | 包 | 标准 `sysupgrade.bin`（root 裸 squashfs，设备端生成 UBI）或预构建 `bootweb.bin` |
 
 ---

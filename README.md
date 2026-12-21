@@ -38,16 +38,16 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 
 | 用途 | 文件 | 大小 | sha256 |
 | --- | --- | --- | --- |
-| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 134,056 B | `52a114c9…e4e4e6be` |
-| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 134,120 B | `ce54132d…94afb45` |
-| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 134,120 B | `ce54132d…94afb45` |
+| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 134,040 B | `90206682…a28d26` |
+| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 134,104 B | `dd9897e2…f35378f7` |
+| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 134,104 B | `dd9897e2…f35378f7` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级 / bootweb 通用） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5d07fb42…b5863c49` |
 
 `bootweb.bin` 与 `sysupgrade.bin` 现在可以共用同一份标准 `sysupgrade.bin`：bootweb 遇到裸 squashfs root 会现场生成 `rootfs.ubi`，遇到预构建 UBI 则原样写入。Linux 侧 `sysupgrade` 继续使用同一份包。
 
-> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `ce54132d…94afb45`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。页面“设备信息”里的“版本”字段显示 bootweb 版本（当前 `2026.12.13`）。
+> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `dd9897e2…f35378f7`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。页面“设备信息”里的“版本”字段显示 bootweb 版本（当前 `2026.12.21`）。
 
 ## 开启 telnet（设备未开启时）
 

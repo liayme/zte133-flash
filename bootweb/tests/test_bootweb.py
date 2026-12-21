@@ -348,11 +348,11 @@ class EngineTests(EngineHarness, unittest.TestCase):
         self.assertEqual(nand.read(0x1720000, len(p["rootfs.ubi"])), p["rootfs.ubi"])
 
     def test_io_and_readback_failures_never_success(self):
-        for defect in ("erase", "write", "readback", "protected"):
+        # A single failed erase is skipped (see the F7005 late-bad tests); only
+        # write, readback and protected-area faults must abort the task.
+        for defect in ("write", "readback", "protected"):
             nand = SparseNand(nand_seed())
-            if defect == "erase":
-                nand.fail_erase.add(0x1720000)
-            elif defect == "write":
+            if defect == "write":
                 nand.fail_write.add(0x1700000)
             elif defect == "readback":
                 nand.corrupt_readback = 0x1700000
@@ -371,7 +371,7 @@ class EngineTests(EngineHarness, unittest.TestCase):
             hashlib.sha256(bytes([i & 0xff])).digest() for i in range(400)), mtime=0))
         data, seed = system(parts), nand_seed()
         cases = {
-            "erase-fail": lambda n: n.fail_erase.add(0x720000),
+            "erase-all-fail": lambda n: n.fail_erase.update(range(0x700000, 0x1700000, 0x20000)),
             "power-loss-page": lambda n: n.fail_write.add(0x700000 + 3 * 0x800),
             "readback-mismatch": lambda n: setattr(n, "corrupt_readback", 0x700000),
             "protected-mutation": lambda n: setattr(n, "mutate_protected", True),
@@ -583,7 +583,7 @@ class F7005Tests(EngineHarness, unittest.TestCase):
                              for op, off in nand.events))
         self.assertEqual(nand.read(0x1700000, 4), b"UBI#")
 
-    def test_erase_failure_is_skipped_only_when_driver_now_reports_bad(self):
+    def test_erase_failure_is_skipped_even_if_driver_still_reports_good(self):
         for late_bad in (False, True):
             with self.subTest(late_bad=late_bad):
                 p = sys_parts_f7005()
@@ -596,9 +596,11 @@ class F7005Tests(EngineHarness, unittest.TestCase):
                 else:
                     nand.fail_erase.add(failed_block)
                 rc, error = self.execute(data, nand, "f7005")
-                self.assertEqual(rc, 0 if late_bad else -1, error)
-                if not late_bad:
-                    self.assertIn("NAND erase failed", error)
+                self.assertEqual(rc, 0, error)
+                self.assertNotIn("NAND erase failed", error)
+                self.assertFalse(any(op == "write" and failed_block <= off < failed_block + 0x20000
+                                     for op, off in nand.events))
+                self.assertEqual(nand.read(0x1700000, 4), b"UBI#")
 
 
 class TaskTests(EngineHarness, unittest.TestCase):
