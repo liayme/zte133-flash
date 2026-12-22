@@ -286,6 +286,34 @@ class NativeServiceTests(unittest.TestCase):
         self.assertFalse(replies[4]["body"]["self_ready"])
         self.assertEqual(transport.nand.events, [])
 
+    def test_bootweb_backup_returns_the_slot_without_the_erased_tail(self):
+        transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)
+        image = self_image(payload=b"bootweb backup " * 100)
+        transport.nand.place(SELF_SLOT, image)
+        transport.add("GET", "/api/bootweb")
+        self.assertEqual(transport.run(), 0)
+        response = transport.responses[0]
+        self.assertEqual(response["status"], 200)
+        self.assertEqual(response["headers"][b"Content-Disposition"],
+                         b'attachment; filename="bootweb.img"')
+        self.assertEqual(response["body"], image)
+        # Reading the slot is not a NAND mutation.
+        self.assertEqual(transport.nand.events, [])
+
+    def test_bootweb_backup_of_an_erased_slot_is_empty(self):
+        transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)
+        transport.add("GET", "/api/bootweb")
+        self.assertEqual(transport.run(), 0)
+        self.assertEqual(transport.responses[0]["status"], 200)
+        self.assertEqual(transport.responses[0]["body"], b"")
+
+    def test_bootweb_backup_requires_the_slot_hooks(self):
+        transport = MemoryHTTP(self.lib, capabilities=0xff)
+        transport.add("GET", "/api/bootweb")
+        self.assertEqual(transport.run(), 0)
+        self.assertEqual(transport.responses[0]["status"], 409)
+        self.assertIn("not available", transport.responses[0]["body"]["error"])
+
     def test_layout_targets_and_env_are_f7005(self):
         transport = MemoryHTTP(self.lib, capabilities=0xff)
         data = system(sys_parts_f7005(), prefix=F7005_PREFIX)

@@ -22,7 +22,8 @@ int bw_http_parse(const void *v,size_t n,struct bw_request *r,char error[BW_ERRO
     if(!bw_string(r->method,"GET")&&!bw_string(r->method,"POST"))return bw_fail(error,"method not allowed");
     if(!(bw_string(r->path,"/")||bw_string(r->path,"/api/state")||bw_string(r->path,"/api/upload")||
          bw_string(r->path,"/api/confirm")||bw_string(r->path,"/api/cancel")||bw_string(r->path,"/api/reboot")||
-         bw_string(r->path,"/api/self")||bw_string(r->path,"/api/self/apply")))
+         bw_string(r->path,"/api/self")||bw_string(r->path,"/api/self/apply")||
+         bw_string(r->path,"/api/bootweb")))
         return bw_fail(error,"route not allowed");
     at=e+2;
     while(at+2<n) {

@@ -133,6 +133,34 @@ static int self_port(struct server *s,struct bw_self_port *sp) {
 static void reject(struct server *s,int fd,const char *msg) {
     struct output o;bw_zero(&o,sizeof(o));append(&o,"{\"error\":\"");append(&o,msg);append(&o,"\"}");reply(s,fd,409,"application/json",o.data,o.n);
 }
+/* Download the installed bootweb slot so an update can be rolled back. The
+ * erased tail is trimmed, so the file is byte-identical to the .img that was
+ * written there (and passes the same checks when re-uploaded). */
+static int bootweb_backup(struct server *s,int fd) {
+    struct output h;uint32_t size=s->p->self_size,base=s->p->self_offset,off=size,at,keep=0;
+    if(!size||!s->p->nand.read)return -1;
+    for(;off>0;off=at) {
+        size_t n=BW_ERASE_SIZE;
+        at=off>(uint32_t)n?off-(uint32_t)n:0;
+        n=off-at;
+        s->p->poll(s->p->context);
+        if(s->p->nand.read(s->p->nand.context,base+at,s->p->scratch,n))return -1;
+        while(n&&((const uint8_t *)s->p->scratch)[n-1]==0xff)n--;
+        if(n) {keep=at+(uint32_t)n;break;}
+    }
+    bw_zero(&h,sizeof(h));
+    append(&h,"HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
+    append(&h,"Content-Type: application/octet-stream\r\n");
+    append(&h,"Content-Disposition: attachment; filename=\"bootweb.img\"\r\n");
+    append(&h,"Content-Length: ");number(&h,keep);append(&h,"\r\n\r\n");
+    if(h.overflow||transmit(s,fd,h.data,h.n))return -1;
+    for(off=0;off<keep;off+=BW_ERASE_SIZE) {
+        size_t n=keep-off;if(n>BW_ERASE_SIZE)n=BW_ERASE_SIZE;
+        s->p->poll(s->p->context);
+        if(s->p->nand.read(s->p->nand.context,base+off,s->p->scratch,n)||transmit(s,fd,s->p->scratch,n))return -1;
+    }
+    return 0;
+}
 static void serve_one(struct server *s,int fast) {
     char header[4096],error[BW_ERROR_SIZE],body[96];struct bw_request r;size_t n=0;int fd=s->p->accept(s->p->context);
     uint64_t deadline=s->p->milliseconds(s->p->context)+(fast?100u:5000u);
@@ -146,6 +174,13 @@ static void serve_one(struct server *s,int fast) {
     if(bw_string(r.method,"GET")) {
         if(bw_string(r.path,"/"))reply(s,fd,200,"text/html; charset=utf-8",bw_page,sizeof(bw_page));
         else if(bw_string(r.path,"/api/state")||bw_string(r.path,"/api/env"))state(s,fd,200);
+        else if(bw_string(r.path,"/api/bootweb")) {
+            if(!s->p->self_size||!s->p->self_erase||!s->p->self_write) {
+                reject(s,fd,"bootweb backup is not available");goto close;
+            }
+            if(s->task.state==BW_QUEUED||s->task.state==BW_WRITING) {reject(s,fd,"task busy");goto close;}
+            if(bootweb_backup(s,fd))goto close;
+        }
         else reject(s,fd,"GET route not allowed");
         goto close;
     }

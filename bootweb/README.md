@@ -58,7 +58,7 @@ python3 tools/build.py --vendor-ram --vendor-write \
 python3 tools/mk_f7005_img.py
 ```
 
-`mk_f7005_img.py` 读取 `.build/bootweb-write.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：143,928 B（`0x23238`）、整文件 CRC32 `0x2AAF1EB8`、sha256 `386857aa…75801f`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
+`mk_f7005_img.py` 读取 `.build/bootweb-write.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：146,104 B（`0x23AB8`）、整文件 CRC32 `0xC4AF1274`、sha256 `47387760…b78fd6af`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
 
 ## 本机页面预览
 
@@ -90,7 +90,7 @@ bootweb 带 bug 时如果只能用 PC 脚本重装，设备就可能永久刷不
 - 槽位：F7005 为 `0x4C0000..0x500000`，SG350H 为 `0x47C0000..0x4800000`，大小都是 256 KiB（`0x40000`）。bootweb 从 RAM `0x93000000` 运行，因此擦写自身槽不会中断当前进程。
 - 只接受 `tools/mk_f7005_img.py` 打出的同一机型镜像：校验 uImage 头（magic、头/数据 CRC、load/entry `0x93000000`、OS `0x11`、ARCH `0x16`、TYPE `0x01`、COMP `0x00`）和 name 前缀（`bootweb-f7005` / `bootweb-sg350h`），跨板镜像直接拒绝。
 - 自升级**不跳过坏块**：镜像必须连续，槽内出现坏块就在第一次擦除前中止；擦除失败或回读比对不一致也中止，并提示用 PC 脚本重装。固件包路径仍按原规则跳过坏块。
-- 流程：`POST /api/self` 上传并校验（暂存到 RAM）→ `POST /api/self/apply` 擦写并回读校验 → 断电重启即生效。写入期间不能断电；写坏后 bootcmd 的 kernel 兜底仍能进系统，用 PC 脚本重装即可恢复。
+- 流程：`GET /api/bootweb` 先下载当前槽位（尾部擦除态 `0xFF` 会被裁掉，得到的文件与当初写入的 `.img` 逐字节相同，可直接留作回滚副本）→ `POST /api/self` 上传并校验（暂存到 RAM）→ `POST /api/self/apply` 擦写并回读校验 → 断电重启即生效。写入期间不能断电；写坏后 bootcmd 的 kernel 兜底仍能进系统，用 PC 脚本重装即可恢复。
 - 固件包处于 READY/RECEIVING/VALIDATING 时拒绝自升级，避免两条写入路径同时操作 NAND。
 
 ## 源码与交付说明
