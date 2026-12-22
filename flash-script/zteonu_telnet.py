@@ -17,7 +17,7 @@ Dependencies: Python standard library only (AES-ECB is implemented locally in
 aes_ecb.py). HTTP via urllib, telnet via raw socket, web UI via http.server.
 
 Usage:
-  zteonu.py --ip 192.168.1.1 --user CMCCAdmin --pass 'aDm8H%MdA' --adapt --mac 00:e0:4c:2e:7a:28
+  zteonu.py --ip 192.168.1.1 --user CMCCAdmin --pass '<超管口令>' --adapt --mac 00:11:22:33:44:55
   zteonu.py ... --solidify restart          # + write permanent telnet (root/Zte521)
   zteonu.py ... --temp-user X --temp-pass Y  # gate-state escape: reuse a live temp session
   zteonu.py                                # web UI, default 0.0.0.0:8088
@@ -871,7 +871,7 @@ details .btns{margin-top:8px}
 <label>客户端 MAC（SendInfo 用）
   <input id="mac" type="text" placeholder="留空自动探测；走隧道/跨网段时填隧道出口网卡 MAC"></label>
 <label>设备 MAC（newrand 用，re_rand 留空）
-  <input id="devMac" type="text" placeholder="如 54:2b:76:8b:0b:ea；仅 newrand 握手需要"></label>
+  <input id="devMac" type="text" placeholder="如 00:11:22:33:44:55；仅 newrand 握手需要"></label>
 <label class="check"><input id="adapt" type="checkbox" checked>新固件适配模式（4 步流程）</label>
 <div class="btns">
   <button id="btnTemp" onclick="run('temp')">① 开临时 telnet（拿临时账号）</button>

@@ -232,7 +232,7 @@ class EnvTests(EngineHarness, unittest.TestCase):
         nand = SparseNand(nand_seed(), capabilities=0x1ff)
         body = (b"baudrate=115200\0"
                 b"bootcmd=nand read 0x93000000 0x4c0000 0x40000\0"
-                b"ethaddr=54:2b:76:8b:0b:ea\0")
+                b"ethaddr=02:00:00:00:00:01\0")
         env = bytearray(b"\xff" * 0x20000)
         env[4:4 + len(body)] = body
         env[0:4] = struct.pack("<I", zlib.crc32(bytes(env[4:])) & 0xffffffff)
@@ -245,7 +245,7 @@ class EnvTests(EngineHarness, unittest.TestCase):
         self.assertTrue(status.crc_ok)
         self.assertTrue(status.version_ok)
         self.assertFalse(status.needs_repair)
-        self.assertEqual(status.ethaddr.decode(), "54:2b:76:8b:0b:ea")
+        self.assertEqual(status.ethaddr.decode(), "02:00:00:00:00:01")
         # bw_env_check() is the fixed-offset wrapper and must see the same block.
         wrapper = self.check(nand)
         self.assertTrue(wrapper.crc_ok)

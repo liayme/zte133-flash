@@ -396,7 +396,7 @@ saveenv
 | 分区 | mtd5=bootweb、mtd6=kernel、mtd7=ubi，8 节点完全匹配 |
 | UBI | rootfs 198 LEB（23.9 MiB），rootfs_data 1614 LEB（195.4 MiB） |
 | Overlay | `/dev/ubi0_1` 可用 178.7 MiB |
-| 网络 | `pon` 与 `lan1..4` MAC 连续继承 `54:2b:76:8b:0b:ea..ee` |
+| 网络 | `pon` 与 `lan1..4` MAC 连续继承 `02:00:00:00:00:01..05`（示例值，实机为原厂 MAC） |
 
 ### 11.2 本次遇到的问题与处理
 
@@ -479,7 +479,7 @@ bootweb 现在同时接受两种 root：
 - 新 bootweb `/api/state` 返回 `upload_capacity=125829120`、`max_squashfs_package=62914560`（当时仍是整份 UBI 缓冲策略；流式版本改为 125829120，见下条）。
 - 用旧 1.4.0 包（36,229,421 B，5 节点 DTB，无 `whole flash`）完成端到端写入：上传 `ready`（`rootfs.ubi 30,146,560 B → kernel 7,282,324 B`），`/api/confirm` 后擦除/写入/回读 `2/2 success`，自动重启进入 Linux 7.3.4；`/proc/mtd` 为 5 节点，`/dev/ubi0_1`（rootfs_data）总 176.2 MiB、可用 171.4 MiB；`others` 内 bootweb sha256 仍为 `3c4b098c…dfdad92`。流式生成版本重复一次，结果一致。
 - 取消并重启后当前固件正常启动，`/proc/mtd` 为 5 个实际分区；`others`（无 `whole flash` 的 DTB 中为 `/dev/mtd1`，6 节点 DTB 中为 `/dev/mtd2`）偏移 `0x1C0000` 处 bootweb sha256 为 `3c4b098c…dfdad92`。
-- 2026-12-01 起的构建把 UBI 改为逐 PEB 流式生成（不再占用第二份缓冲），`max_squashfs_package` 从 `capacity/2` 改为 `capacity`（120 MiB）；同时按 F7005 实际布局解析 `0x280000` 的 env（标准 CRC、无 `envver`）：`/api/state` 返回 `env.known=true、needs_repair=false、crc_ok=true、ethaddr=54:2b:76:8b:0b:ea`，但仍不执行 env 修复。
+- 2026-12-01 起的构建把 UBI 改为逐 PEB 流式生成（不再占用第二份缓冲），`max_squashfs_package` 从 `capacity/2` 改为 `capacity`（120 MiB）；同时按 F7005 实际布局解析 `0x280000` 的 env（标准 CRC、无 `envver`）：`/api/state` 返回 `env.known=true、needs_repair=false、crc_ok=true、ethaddr=<原厂 MAC>`，但仍不执行 env 修复。
 - 设备 env 已清理：删除 `tftpdstp`、`filesize`、`fileaddr`、`initrd_start/end`、`fdtcontroladdr`；保留 `bootargs` 作为 `CONFIG_CMDLINE_FORCE` 关闭时的兜底，并已 `saveenv`、重启验证。
 
 ### 11.8 U-Boot 环境变量核对（2026-11-30）
@@ -493,7 +493,7 @@ bootweb 现在同时接受两种 root：
 | `bootargs` | `console=ttyAMA0,115200n8 vid=5 mem=512M ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_0 rootfstype=squashfs ro rootwait` | 内核启用 `CONFIG_CMDLINE_FORCE`，该项被忽略；保留仅作参照，不是启动依据 |
 | `mtdparts` | `256m@0x0(whole flash),3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),16m@0x700000(kernel),233m@0x1700000(ubi)` | 与 5 分区 DTB 一致；内核以 DTB 为准 |
 | `bootdelay` | `1` | 1 秒中断窗口，符合按住 Reset / 串口打断的用法 |
-| `ethaddr` | `54:2b:76:8b:0b:ea` | 原厂 MAC，勿改 |
+| `ethaddr` | `<原厂 MAC>` | 原厂 MAC，勿改 |
 | `ipaddr` / `serverip` | `192.168.1.1` / `192.168.1.22` | 仅刷机时使用；`serverip` 指向当前 TFTP 主机 |
 | `filesize` / `fileaddr` / `fdtcontroladdr` / `initrd_*` | `1ff18` / `93000000` / `9ee5cc50` / `0` | `saveenv` 会把运行时变量一并存盘，均为上次 `tftpboot`/启动的残留，启动时会被重新赋值，无影响（`filesize` 已过时，仅显示用） |
 | `tftpdstp` | `6969` | 命名像 TFTP 目的端口，但实测 RRQ 仍到达主机 69 端口并传输成功；本 U-Boot 未按此值发往 6969，确认前不要依赖它 |
