@@ -602,6 +602,18 @@ class F7005Tests(EngineHarness, unittest.TestCase):
                                      for op, off in nand.events))
                 self.assertEqual(nand.read(0x1700000, 4), b"UBI#")
 
+    def test_erase_failure_in_a_linear_span_aborts(self):
+        # Skipping a block in the raw kernel span would shift every later
+        # byte, so an erase failure there must abort instead of "succeeding".
+        data = system()
+        nand = SparseNand(nand_seed_f7005(), layout="f7005")
+        nand.fail_erase.add(0x700000)
+        rc, error = self.execute(data, nand, "f7005")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("linear span", error)
+        self.assertFalse(any(op == "write" and 0x700000 <= off < 0x720000
+                             for op, off in nand.events))
+
 
 class TaskTests(EngineHarness, unittest.TestCase):
     def prepare(self, data):

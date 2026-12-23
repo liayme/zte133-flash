@@ -29,6 +29,18 @@ static void number(struct output *o,uint64_t n) {
     do {tmp[i++]=(char)('0'+n%10);n/=10;}while(n);
     while(i){one[0]=tmp[--i];append(o,one);}
 }
+/* uImage names are a raw 32-byte field. Escape anything that would break the
+ * JSON document instead of trusting the uploaded image to be well formed. */
+static void quoted(struct output *o,const char *s) {
+    static const char hex[]="0123456789abcdef";char one[7];unsigned char c;
+    for(;*s;s++) {
+        c=(unsigned char)*s;bw_zero(one,sizeof(one));
+        if(c=='"'||c=='\\') {one[0]='\\';one[1]=(char)c;}
+        else if(c<0x20||c>=0x7f) {one[0]='\\';one[1]='u';one[2]='0';one[3]='0';one[4]=hex[c>>4];one[5]=hex[c&15];}
+        else one[0]=(char)c;
+        append(o,one);
+    }
+}
 static int transmit(struct server *s,int fd,const void *v,size_t n) {
     const uint8_t *p=v;
     while(n) {int z=s->p->send(s->p->context,fd,p,n);if(z<=0||(size_t)z>n)return -1;p+=z;n-=z;s->p->poll(s->p->context);}return 0;
@@ -90,7 +102,7 @@ static void state(struct server *s,int fd,int code) {
     append(&o,",\"self_ready\":");append(&o,s->self_ready?"true":"false");
     if(s->self_ready) {
         append(&o,",\"self_sha256\":\"");append(&o,s->self_sha);
-        append(&o,"\",\"self_name\":\"");append(&o,s->self_name);append(&o,"\"");
+        append(&o,"\",\"self_name\":\"");quoted(&o,s->self_name);append(&o,"\"");
     }
     append(&o,",\"can_confirm\":");append(&o,enabled(s)?"true":"false");
     append(&o,",\"can_reboot\":");append(&o,s->task.state==BW_QUEUED||s->task.state==BW_WRITING||
@@ -188,6 +200,7 @@ static void serve_one(struct server *s,int fast) {
     if(!bw_equal(r.token,s->task.token,65)) {reject(s,fd,"invalid request token");goto close;}
     if(bw_string(r.path,"/api/upload")) {
         if(bw_task_begin(&s->task,(size_t)r.length,++s->next_id)) {reject(s,fd,s->task.error);goto close;}
+        s->self_ready=0; /* the shared staging buffer now holds a firmware package */
         deadline=s->p->milliseconds(s->p->context)+300000u;
         while(s->task.received<s->task.expected) {
             size_t want=s->task.expected-s->task.received;int z;if(want>65536)want=65536;

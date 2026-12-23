@@ -266,13 +266,20 @@ class NativeServiceTests(unittest.TestCase):
         self.assertIn("not available", transport.responses[1]["body"]["error"])
 
     def test_staged_self_image_is_revalidated_before_apply(self):
-        # The staging buffer is shared with firmware uploads: overwriting it
-        # after a successful self-check must not erase the live bootweb slot.
+        # The staging buffer can be overwritten between the check and apply,
+        # so apply must verify the bytes it is about to write.
         transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)
         image = self_image()
+
+        def corrupt(response):
+            # The staging buffer is not owned by the server between requests:
+            # overwrite it after the upload reply, before apply runs.
+            if response["path"] == "/api/self":
+                C.memmove(transport.upload, b"\x00" * 4, 4)
+
+        transport.on_close = corrupt
         transport.add("POST", "/api/self", image)
         transport.add("GET", "/api/state")
-        transport.add("POST", "/api/upload", system())
         transport.add("POST", "/api/self/apply")
         transport.add("GET", "/api/state")
         self.assertEqual(transport.run(), 0)
@@ -281,10 +288,35 @@ class NativeServiceTests(unittest.TestCase):
         self.assertTrue(replies[1]["body"]["self_ready"])
         self.assertEqual(replies[1]["body"]["self_name"], "bootweb-f7005")
         self.assertEqual(replies[1]["body"]["self_sha256"], hashlib.sha256(image).hexdigest())
-        self.assertEqual(replies[3]["status"], 409)
-        self.assertIn("uImage", replies[3]["body"]["error"])
-        self.assertFalse(replies[4]["body"]["self_ready"])
+        self.assertEqual(replies[2]["status"], 409)
+        self.assertIn("uImage", replies[2]["body"]["error"])
+        self.assertFalse(replies[3]["body"]["self_ready"])
         self.assertEqual(transport.nand.events, [])
+
+    def test_firmware_upload_drops_the_staged_self_image(self):
+        # Both uploads share one buffer, so starting a firmware upload must
+        # stop advertising the bootweb image that was staged before it.
+        transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)
+        transport.add("POST", "/api/self", self_image())
+        transport.add("POST", "/api/upload", system())
+        transport.add("GET", "/api/state")
+        transport.add("POST", "/api/self/apply")
+        self.assertEqual(transport.run(), 0)
+        replies = transport.responses
+        self.assertFalse(replies[2]["body"]["self_ready"])
+        self.assertNotIn("self_sha256", replies[2]["body"])
+        self.assertEqual(replies[3]["status"], 409)
+        self.assertIn("no bootweb image staged", replies[3]["body"]["error"])
+        self.assertEqual(transport.nand.events, [])
+
+    def test_self_name_is_escaped_in_state_json(self):
+        # The uImage name is a raw 32-byte field; quotes must not break JSON.
+        transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)
+        name = b'bootweb-f7005"\\x'
+        transport.add("POST", "/api/self", self_image(name=name))
+        transport.add("GET", "/api/state")
+        self.assertEqual(transport.run(), 0)
+        self.assertEqual(transport.responses[1]["body"]["self_name"], name.decode())
 
     def test_bootweb_backup_returns_the_slot_without_the_erased_tail(self):
         transport = MemoryHTTP(self.lib, capabilities=0xff, self_slot=True)

@@ -58,7 +58,7 @@ python3 tools/build.py --vendor-ram --vendor-write \
 python3 tools/mk_f7005_img.py
 ```
 
-`mk_f7005_img.py` 读取 `.build/bootweb-write.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：146,088 B（`0x23AA8`）、整文件 CRC32 `0xE39987EF`、sha256 `6a5b330a…1cf83647`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
+`mk_f7005_img.py` 读取 `.build/bootweb-write.bin` 和 ELF 入口，打成 legacy uImage（load/entry `0x93000000`），输出 `out/bootweb-f7005-ubi.img`。时间戳默认固定为参考构建值，重复构建字节一致：146,424 B（`0x23BF8`）、整文件 CRC32 `0x1108D146`、sha256 `e1e4604e…da2b51aa`；需要不同时间戳时加 `--timestamp <epoch>`。设备侧 `base` 可用 `dd if=/dev/mtd0 bs=131072 count=1 2>/dev/null | sha256sum` 取得（或在 bootweb `/api/state` 的 `base` 字段查看）。
 
 ## 本机页面预览
 

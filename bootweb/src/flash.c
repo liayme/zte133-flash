@@ -131,6 +131,13 @@ int bw_execute(const void *v,size_t n,const char *base,uint32_t layout,const str
                     bw_fail(error,"erase outside the allowed flash window");goto audit;
                 }
                 if(p->erase(p->context,off)) {
+                    /* A skipped block shifts every later byte. UBI remaps
+                     * PEBs so skipping is safe there, but a linear image
+                     * (kernel) would land at the wrong offset, so abort
+                     * instead of reporting a false success. */
+                    if(!stream) {
+                        bw_fail(error,"NAND erase failed in a linear span; refusing to shift the image");goto audit;
+                    }
                     /* Treat the block as bad for this run even when the
                      * driver's BBT still calls it good: retrying forever
                      * would make a worn block impossible to flash past. */
