@@ -24,8 +24,8 @@ flash-script/       bootstrap / TTL 兜底脚本
   bootweb_env.py    U-Boot env 读写工具（--board）
   bootweb_mtdrw.py  telnet/SSH + mtdrw 底层工具（bootstrap / 兜底）
   boards.py         机型表（F7005MV3 / SG350H，新增机型只改这里）
-  zteonu_telnet.py  开启/固化 telnet（设备未开启 telnet 时用）
-  aes_ecb.py        纯 Python AES-ECB，供 zteonu_telnet.py 使用
+  zteonu.py  开启/固化 telnet（设备未开启 telnet 时用）
+  aes_ecb.py        纯 Python AES-ECB，供 zteonu.py 使用
   tftp_server.py    极简 TFTP 服务端（U-Boot tftpboot 用）
 mtdrw/              板上使用的 mtdrw 二进制及说明
 ```
@@ -38,44 +38,44 @@ mtdrw/              板上使用的 mtdrw 二进制及说明
 
 | 用途 | 文件 | 大小 | sha256 |
 | --- | --- | --- | --- |
-| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 146,040 B | `9b0408fe…6e1202d9` |
-| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 146,104 B | `47387760…b78fd6af` |
-| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 146,104 B | `47387760…b78fd6af` |
+| bootweb 程序（裸数据） | `bootweb-f7005.bin` | 146,024 B | `399fde25…a804267cd6` |
+| bootweb 程序（uImage，写 others 尾部 `0x4C0000`） | `bootweb-f7005.img` | 146,088 B | `6a5b330a…1cf83647` |
+| bootweb 程序（uImage 副本，写 others 尾部 `0x4C0000`） | `f7005/bootweb-f7005-ubi.img` | 146,088 B | `6a5b330a…1cf83647` |
 | bootweb 网页刷机包 | `...-bootweb.bin` | 17,234,181 B（16.44 MiB） | `3d20c429…e0514fda` |
 | initramfs（TFTP 救砖/临时系统） | `...-initramfs.itb` | 14,306,608 B（13.64 MiB） | `5e361549…d15f779` |
 | sysupgrade（Linux 侧升级 / bootweb 通用） | `...-squashfs-sysupgrade.bin` | 14,817,579 B（14.13 MiB） | `5d07fb42…b5863c49` |
 
 `bootweb.bin` 与 `sysupgrade.bin` 现在可以共用同一份标准 `sysupgrade.bin`：bootweb 遇到裸 squashfs root 会现场生成 `rootfs.ubi`，遇到预构建 UBI 则原样写入。Linux 侧 `sysupgrade` 继续使用同一份包。
 
-> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `47387760…b78fd6af`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。页面“设备信息”里的“版本”字段显示 bootweb 版本（当前 `2026.12.22-2`）。从 `2026.12.22` 起 bootweb 可在网页里更新自己：只接受同型号的 bootweb `.img`，擦写自己的 256 KiB 槽并回读校验，不需要重新拆机或连 telnet；`2026.12.22-2` 增加 `GET /api/bootweb`，写入前可先下载当前槽位作回滚副本（尾部擦除态自动裁掉）。
+> `out/bootweb-f7005.img` 与 `out/bootweb-f7005-ubi.img` 当前是字节相同的副本（sha256 均为 `6a5b330a…1cf83647`）；`-ubi` 只是便于 bootstrap 引用，不代表额外功能。页面“设备信息”里的“版本”字段显示 bootweb 版本（当前 `2026.12.23`）。从 `2026.12.22` 起 bootweb 可在网页里更新自己：只接受同型号的 bootweb `.img`，擦写自己的 256 KiB 槽并回读校验，不需要重新拆机或连 telnet；`2026.12.22-2` 增加 `GET /api/bootweb`，写入前可先下载当前槽位作回滚副本（尾部擦除态自动裁掉）。`2026.12.23` 修复了镜像漏编设备指纹导致“能启动但 192.168.9.1 无响应”的问题：构建时必须传 `--f7005-base`，否则 `bw_serve` 会在监听前 fail closed。
 
 ## 开启 telnet（设备未开启时）
 
-如果设备还没有 telnet，可以先用 `flash-script/zteonu_telnet.py` 通过 ONU 的 Web/工厂模式接口开启。它支持只开临时 telnet，也可以固化（`--solidify restart`，不重启设备）。
+如果设备还没有 telnet，可以先用 `flash-script/zteonu.py` 通过 ONU 的 Web/工厂模式接口开启。它支持只开临时 telnet，也可以固化（`--solidify restart`，不重启设备）。
 
-`zteonu_telnet.py` 内置纯 Python AES-ECB（`aes_ecb.py`），只依赖 Python 标准库，不需要再安装 pycryptodome。
+`zteonu.py` 内置纯 Python AES-ECB（`aes_ecb.py`），只依赖 Python 标准库，不需要再安装 pycryptodome。
 
 常用命令（账号密码和设备 MAC 换成你自己的）：
 
 ```bash
 # 只开临时 telnet
-python3 zteonu_telnet.py --ip 192.168.1.1 \
+python3 zteonu.py --ip 192.168.1.1 \
     --user <Web管理员账号> --pass '<Web管理员密码>' \
     --mac <ONU MAC> --adapt
 
 # 开启并固化 telnet（root/Zte521，不重启设备）
-python3 zteonu_telnet.py --ip 192.168.1.1 \
+python3 zteonu.py --ip 192.168.1.1 \
     --user <Web管理员账号> --pass '<Web管理员密码>' \
     --mac <ONU MAC> --adapt --solidify restart
 
 # 不带参数：启动图形界面（默认 0.0.0.0:8088，无鉴权，仅可信局域网）
-python3 zteonu_telnet.py
+python3 zteonu.py
 
 # 显式启动图形界面
-python3 zteonu_telnet.py serve
+python3 zteonu.py serve
 
 # 用默认参数尝试开启临时 telnet（192.168.1.1，telecomadmin/nE7jA%5m）
-python3 zteonu_telnet.py telnet
+python3 zteonu.py telnet
 ```
 
 说明：

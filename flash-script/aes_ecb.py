@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""纯 Python AES-ECB（零填充），供 zteonu_telnet.py 使用。
+"""纯 Python AES-ECB（零填充），供 zteonu.py 使用。
 
 只实现 ECB，不提供 CBC/GCM；密钥支持 16/24/32 字节（AES-128/192/256）。
 协议数据量很小，优先代码可读性，不做侧信道防护。

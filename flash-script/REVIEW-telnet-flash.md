@@ -17,7 +17,7 @@ bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，�
 | 服务地址 | `192.168.9.1:80`，电脑设为 `192.168.9.2/24`，无 DHCP |
 | 写窗口 | kernel `0x700000`（16 MiB）+ ubi `0x1700000`（233 MiB）；其余分区不写 |
 | 设备指纹 | flash `0x0..0x20000` 的 SHA256，编译进 bootweb；不匹配则服务不启动 |
-| 当前镜像 | `bootweb-f7005-ubi.img` 146,104 B，sha256 `47387760…b78fd6af`，CRC32 `0xc4af1274`，版本 `2026.12.22-2`（支持网页自升级与备份下载） |
+| 当前镜像 | `bootweb-f7005-ubi.img` 146,088 B，sha256 `6a5b330a…1cf83647`，CRC32 `0xe39987ef`，版本 `2026.12.23`（支持网页自升级与备份下载） |
 | 包 | 标准 `sysupgrade.bin`（root 裸 squashfs，设备端生成 UBI）或预构建 `bootweb.bin` |
 
 ---
@@ -38,7 +38,7 @@ bootweb 不需要 telnet/SSH、mtdrw、TFTP；但 bootweb 不能安装自己，�
 
 ### B. 一次性 bootstrap：安装 bootweb
 
-原厂走 telnet（未开启先用 `zteonu_telnet.py`），OpenWrt 6 分区走 SSH（22，root）；都没有时走 U-Boot 控制台：
+原厂走 telnet（未开启先用 `zteonu.py`），OpenWrt 6 分区走 SSH（22，root）；都没有时走 U-Boot 控制台：
 
 1. 自检：`/proc/mtd`、`whole flash`、others 尾部是否全 `0xFF`、U-Boot 指纹；
 2. 备份 env 与 u-boot 3 MiB 指纹；

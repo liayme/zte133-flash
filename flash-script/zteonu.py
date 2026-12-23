@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""zteonu_telnet.py - ZTE ONU factory-mode telnet opener (Python port of zteOnu-adapt).
+"""zteonu.py - ZTE ONU factory-mode telnet opener (Python port of zteOnu-adapt).
 
 Protocol reverse-engineered from fac_open_gui / Zte_Telnet_open1009.exe and
 verified live on a F7005MV3 (CMCC edition, 2024-10+ firmware); see
@@ -17,13 +17,13 @@ Dependencies: Python standard library only (AES-ECB is implemented locally in
 aes_ecb.py). HTTP via urllib, telnet via raw socket, web UI via http.server.
 
 Usage:
-  zteonu_telnet.py --ip 192.168.1.1 --user CMCCAdmin --pass '<超管口令>' --adapt --mac 00:11:22:33:44:55
-  zteonu_telnet.py ... --solidify restart          # + write permanent telnet (root/Zte521)
-  zteonu_telnet.py ... --temp-user X --temp-pass Y  # gate-state escape: reuse a live temp session
-  zteonu_telnet.py                                # web UI, default 0.0.0.0:8088
-  zteonu_telnet.py serve [--listen host:port]     # web UI explicitly
-  zteonu_telnet.py telnet                         # try temp telnet with default params
-  zteonu_telnet.py --self-test                     # cross-check vectors from the live Go runs
+  zteonu.py --ip 192.168.1.1 --user CMCCAdmin --pass '<超管口令>' --adapt --mac 00:11:22:33:44:55
+  zteonu.py ... --solidify restart          # + write permanent telnet (root/Zte521)
+  zteonu.py ... --temp-user X --temp-pass Y  # gate-state escape: reuse a live temp session
+  zteonu.py                                # web UI, default 0.0.0.0:8088
+  zteonu.py serve [--listen host:port]     # web UI explicitly
+  zteonu.py telnet                         # try temp telnet with default params
+  zteonu.py --self-test                     # cross-check vectors from the live Go runs
 """
 
 import argparse

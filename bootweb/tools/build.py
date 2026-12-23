@@ -48,6 +48,9 @@ def main():
     parser.add_argument("--sg350h-base", metavar="SHA256", default="",
                         help="expected SHA256 of the SG350H boot 0x0..0x20000 block. "
                              "Empty logs the measured value and fails closed")
+    parser.add_argument("--allow-unknown-base", action="store_true",
+                        help="admit a vendor build without a fingerprint; such an image "
+                             "boots but always fails closed instead of serving")
     parser.add_argument("--f7005-write-test", action="store_true",
                         help="ALSO enable the F7005 erase/page-write path and run a single-block "
                              "erase/write/verify/erase test inside the kernel window, choosing "
@@ -108,6 +111,11 @@ def main():
     if not args.host_only:
         prefix = "bootweb-sg350h" if args.board == "sg350h" else "bootweb"
         if args.vendor_ram:
+            base = args.sg350h_base if args.board == "sg350h" else args.f7005_base
+            if not base and not args.allow_unknown_base:
+                parser.error("--vendor-ram needs --" + args.board + "-base <sha256>: an "
+                             "empty fingerprint makes bw_serve fail closed before listen, so "
+                             "the flashed image boots and logs but can never serve HTTP")
             define = ["-DBW_VENDOR_RAM_ENABLE=1",
                       '-DBW_BASE_F7005="' + args.f7005_base + '"',
                       '-DBW_BASE_SG350H="' + args.sg350h_base + '"']
