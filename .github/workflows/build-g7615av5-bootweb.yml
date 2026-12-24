@@ -37,6 +37,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Install AArch64 cross toolchain
         run: |
@@ -91,15 +93,30 @@ jobs:
             g7615av5/tools/mtd_flash.c
           aarch64-linux-gnu-strip -s g7615av5/dist/mtd_flash_aarch64
 
-          # uImage sanity check (Legacy uImage magic + 64-byte header)
+          # Full uImage verification: magic, load/entry, header CRC32, data CRC32,
+          # and presence of the WPS-hold entry gate and v2.1-wps version string.
           python3 - <<'PY'
-          import struct
+          import struct, zlib
           p = "g7615av5/dist/bootweb-g7615av5.uImage"
           d = open(p, "rb").read()
-          assert struct.unpack(">I", d[:4])[0] == 0x27051956, "bad uImage magic"
+          magic, hcrc, ts, sz, load, ep, dcrc, os_, arch, typ, comp = struct.unpack(">IIIIIIIBBBB", d[:32])
+          assert magic == 0x27051956, "bad uImage magic"
           assert 4096 <= len(d) <= 262144, "uImage size out of range"
-          assert struct.unpack(">I", d[16:20])[0] == 0x8f000000, "bad load address"
-          print("uImage OK:", len(d), "bytes, name=", d[32:64].rstrip(b"\0").decode())
+          assert len(d) == sz + 64, "uImage payload size mismatch"
+          assert load == ep == 0x8f000000, "bad load/entry address"
+          assert d[32:64].rstrip(b"\0").decode() == "G7615AV5 BootWeb", "bad image name"
+          hdr = bytearray(d[:64]); hdr[4:8] = b"\0" * 4
+          assert hcrc == (zlib.crc32(hdr) & 0xffffffff), "bad uImage header CRC32"
+          assert dcrc == (zlib.crc32(d[64:]) & 0xffffffff), "bad uImage data CRC32"
+          payload = d[64:]
+          assert b"v2.1-wps" in payload, "WPS version string missing"
+          assert b"Hold WPS" in payload, "WPS hold prompt missing"
+          print("uImage OK:", len(d), "bytes, hdr_crc=0x%08x, data_crc=0x%08x, WPS gate verified" % (hcrc, dcrc))
+          for n in ("zx_bootweb_ctl", "zx_bootweb_ctl_ponwrt", "mtd_flash_aarch64", "zx_recv"):
+              f = open("g7615av5/dist/" + n, "rb").read(20)
+              assert f[:4] == b"\x7fELF" and f[4] == 2 and f[5] == 1, n + " is not ELF64 LE"
+              assert struct.unpack("<H", f[18:20])[0] == 0xb7, n + " is not AArch64"
+          print("All AArch64 ELF tools verified")
           PY
 
           (cd g7615av5/dist && sha256sum * > SHA256SUMS.txt)
@@ -112,7 +129,7 @@ jobs:
         with:
           name: g7615av5-bootweb-tools-${{ github.run_number }}
           path: g7615av5/dist/*
-          retention-days: 30
+          retention-days: 7
 
       - name: Commit built binaries into repo
         if: ${{ github.event_name == 'push' || inputs.commit_artifacts != false }}
@@ -125,7 +142,7 @@ jobs:
           else
             git commit -m "chore(g7615av5): rebuild BootWeb uImage & AArch64 tools [skip ci]"
             git pull --rebase origin main
-            git push origin HEAD:main
+            git push origin main
           fi
 
       - name: Publish GitHub Release
