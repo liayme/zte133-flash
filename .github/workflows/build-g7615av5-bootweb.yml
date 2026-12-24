@@ -1,3 +1,5 @@
+# Clean rebuild only: dist/ is wiped before packaging and every binary is
+# verified (uImage CRC32 + WPS gate, AArch64 ELF) before being committed back.
 name: Build G7615AV5 BootWeb & Tools
 
 on:
