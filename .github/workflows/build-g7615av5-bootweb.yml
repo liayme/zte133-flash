@@ -42,7 +42,8 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
-            build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3
+            build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            libc6-dev-arm64-cross python3
 
       - name: Verify toolchain
         run: |
