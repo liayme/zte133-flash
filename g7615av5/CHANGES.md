@@ -59,17 +59,22 @@
 - `g7615av5/dist/` —— 自动回传的编译产物与 `SHA256SUMS.txt`
 
 GCC 13 裸机适配额外修复（已同步回本目录）：
-1. `bootweb/Makefile`：`CFLAGS` 增加 `-fno-tree-loop-distribute-patterns`，新增 `bootweb-g7615av5.uImage` 目标（镜像名 `G7615AV5 BootWeb`，与刷机工具默认路径一致）；
+1. `bootweb/Makefile`：`CFLAGS` 增加 `-fno-tree-loop-distribute-patterns`，新增 `bootweb-g7615av5.uImage` 目标（镜像名 **`ZX133 BootWeb`**，与 `hw.h:BOOTWEB_IH_NAME`、`zx_bootweb_ctl.c:cfg->ih_name` 及 `flash_g7615av5.py` 完全一致）；
 2. `bootweb/hw.c`：新增 freestanding `memcpy` / `memset`（volatile 字节循环），解决 GCC 13 在 `sha1_sum` 中合成 `memcpy` 调用导致的 `-nostdlib` 链接报错；
 3. 云端安装 `libc6-dev-arm64-cross` 以静态编译 `ctl/zx_bootweb_ctl`。
 
-流水线产物卫检（2026-12-24 11:05 干净重建后新增）：
+流水线产物卫检（2026-12-24 11:44 干净重建后生效）：
 - `actions/checkout@v4` 固定 `ref: main`，提交产物后 `git push origin main`；
 - 每次打包先 `rm -f g7615av5/dist/*`，不保留旧产物；
-- 校验 uImage magic / 长度 / load=entry=`0x8f000000` / 镜像名 `G7615AV5 BootWeb` / 64 字节头 CRC32 / payload CRC32，
+- 校验 uImage magic / 长度 / load=entry=`0x8f000000` / 镜像名 `ZX133 BootWeb` / 64 字节头 CRC32 / payload CRC32，
   并确认 payload 含 `v2.1-wps` 与 `Hold WPS`；校验 4 个工具均为 ELF64 LE AArch64；
 - 校验通过后才生成 `SHA256SUMS.txt` 并提交回 `g7615av5/dist/`；Actions artifact 保留期缩短为 7 天。
 
 重新编译：GitHub Actions → **Build G7615AV5 BootWeb & Tools** → Run workflow（勾选 `commit_artifacts` 自动回传，可选 `publish_release`），
 或推送改动至 `g7615av5/bootweb-src/` / `g7615av5/tools/` / workflow 自动触发。
+2026-12-24 11:44 额外修复：此前 `bootweb-g7615av5.uImage` 头标识误写为 `G7615AV5 BootWeb`，与
+`zx_bootweb_ctl.c`（`cfg->ih_name = "ZX133 BootWeb"`）及 `hw.h:BOOTWEB_IH_NAME` 不一致，会导致
+`zx_bootweb_ctl install` 与网页原地升级拒绝镜像。已修正 Makefile + workflow 严格校验 + `flash_g7615av5.py`，
+清空旧产物后重新云端编译（run `51502870145`），最终 `bootweb-g7615av5.uImage` SHA256 =
+`78c0f06cf1c00f0e35e79050e7463af7017e10a9ca5854c293d4dd2bda680a40`；其余 5 个工具哈希不变。
 最终产物已覆盖本套件 `tools/`，`config.sh` 中的 `BOOTWEB_UIMAGE_SHA` / `MTOOL_SHA` / `ZXCTL_SHA` / `ZXRECV_B64_SHA` 与之对应，可直接执行 `bash run.sh preflight` 核验。
