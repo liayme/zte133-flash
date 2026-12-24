@@ -68,9 +68,11 @@ bootweb-133.bin: bootweb-133.elf
 bootweb-133.uImage: bootweb-133.bin mkimage_standalone.py
 	python3 mkimage_standalone.py bootweb-133.bin $@ 0x8f000000 "ZX133 BootWeb"
 
-# G7615AV5 (ZX279133) 专用命名，与既有 tools/bootweb-g7615av5.uImage 对齐
+# G7615AV5 (ZX279133) 专用文件名；uImage 内标识必须与 hw.h:BOOTWEB_IH_NAME、
+# zx_bootweb_ctl.c:cfg->ih_name 完全一致（"ZX133 BootWeb"），否则
+# zx_bootweb_ctl install 与 BootWeb 网页原地升级都会拒绝该镜像。
 bootweb-g7615av5.uImage: bootweb-133.bin mkimage_standalone.py
-	python3 mkimage_standalone.py bootweb-133.bin $@ 0x8f000000 "G7615AV5 BootWeb"
+	python3 mkimage_standalone.py bootweb-133.bin $@ 0x8f000000 "ZX133 BootWeb"
 
 ctl/zx_bootweb_ctl: ctl/zx_bootweb_ctl.c
 	$(LINUX_CC) -Os -s -static -Wall -Wextra -Werror $< -o $@

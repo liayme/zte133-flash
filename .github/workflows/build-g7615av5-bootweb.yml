@@ -106,7 +106,7 @@ jobs:
           assert 4096 <= len(d) <= 262144, "uImage size out of range"
           assert len(d) == sz + 64, "uImage payload size mismatch"
           assert load == ep == 0x8f000000, "bad load/entry address"
-          assert d[32:64].rstrip(b"\0").decode() == "G7615AV5 BootWeb", "bad image name"
+          assert d[32:64].rstrip(b"\0").decode() == "ZX133 BootWeb", "bad image name"
           hdr = bytearray(d[:64]); hdr[4:8] = b"\0" * 4
           assert hcrc == (zlib.crc32(hdr) & 0xffffffff), "bad uImage header CRC32"
           assert dcrc == (zlib.crc32(d[64:]) & 0xffffffff), "bad uImage data CRC32"
