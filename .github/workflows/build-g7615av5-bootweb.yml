@@ -1,0 +1,145 @@
+name: Build G7615AV5 BootWeb & Tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_artifacts:
+        description: 'Commit built uImage/tools into g7615av5/dist/'
+        required: false
+        default: true
+        type: boolean
+      publish_release:
+        description: 'Publish a GitHub Release with built artifacts'
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - 'g7615av5/bootweb-src/**'
+      - 'g7615av5/tools/**'
+      - '.github/workflows/build-g7615av5-bootweb.yml'
+    paths-ignore:
+      - 'g7615av5/dist/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-g7615av5-bootweb
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Cross-compile ZX279133 BootWeb (AArch64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install AArch64 cross toolchain
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3
+
+      - name: Verify toolchain
+        run: |
+          aarch64-linux-gnu-gcc --version
+          aarch64-linux-gnu-objcopy --version
+
+      - name: Build BootWeb uImage and device-side ctl tools
+        run: |
+          set -e
+          BW=g7615av5/bootweb-src/bootweb
+          make -C "$BW" clean
+          make -C "$BW" \
+            bootweb-g7615av5.uImage \
+            bootweb-133.uImage \
+            ctl/zx_bootweb_ctl \
+            ctl/zx_bootweb_ctl_ponwrt \
+            CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+          file "$BW/bootweb-g7615av5.uImage" "$BW/ctl/zx_bootweb_ctl"
+          ls -lh "$BW/bootweb-g7615av5.uImage" "$BW/ctl/zx_bootweb_ctl" "$BW/ctl/zx_bootweb_ctl_ponwrt"
+
+      - name: Build auxiliary AArch64 tools and package dist/
+        run: |
+          set -e
+          BW=g7615av5/bootweb-src/bootweb
+          mkdir -p g7615av5/dist
+          rm -f g7615av5/dist/*
+
+          cp -v "$BW/bootweb-g7615av5.uImage" g7615av5/dist/bootweb-g7615av5.uImage
+          cp -v "$BW/ctl/zx_bootweb_ctl" g7615av5/dist/zx_bootweb_ctl
+          cp -v "$BW/ctl/zx_bootweb_ctl_ponwrt" g7615av5/dist/zx_bootweb_ctl_ponwrt
+
+          # Bare-metal AArch64 outbound TCP receiver injected over Telnet
+          aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -nostdlib -static \
+            -ffreestanding -fno-pic -fno-pie -no-pie -fno-stack-protector \
+            -fno-asynchronous-unwind-tables -fno-unwind-tables \
+            -Wl,--build-id=none \
+            -o g7615av5/dist/zx_recv \
+            g7615av5/bootweb-src/windows-flasher/zx_recv.c
+          aarch64-linux-gnu-strip -s -R .comment -R .note* g7615av5/dist/zx_recv
+          base64 -w0 g7615av5/dist/zx_recv > g7615av5/dist/zx_recv.b64
+
+          # AArch64 Linux mtd read/write helper for initramfs recovery
+          aarch64-linux-gnu-gcc -Os -static -Wall -Wextra \
+            -o g7615av5/dist/mtd_flash_aarch64 \
+            g7615av5/tools/mtd_flash.c
+          aarch64-linux-gnu-strip -s g7615av5/dist/mtd_flash_aarch64
+
+          # uImage sanity check (Legacy uImage magic + 64-byte header)
+          python3 - <<'PY'
+          import struct
+          p = "g7615av5/dist/bootweb-g7615av5.uImage"
+          d = open(p, "rb").read()
+          assert struct.unpack(">I", d[:4])[0] == 0x27051956, "bad uImage magic"
+          assert 4096 <= len(d) <= 262144, "uImage size out of range"
+          assert struct.unpack(">I", d[12:16])[0] == 0x8f000000, "bad load address"
+          print("uImage OK:", len(d), "bytes, name=", d[32:64].rstrip(b"\0").decode())
+          PY
+
+          (cd g7615av5/dist && sha256sum * > SHA256SUMS.txt)
+          file g7615av5/dist/*
+          ls -lh g7615av5/dist
+          cat g7615av5/dist/SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: g7615av5-bootweb-tools-${{ github.run_number }}
+          path: g7615av5/dist/*
+          retention-days: 30
+
+      - name: Commit built binaries into repo
+        if: ${{ inputs.commit_artifacts != false }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add g7615av5/dist
+          if git diff --cached --quiet; then
+            echo "No artifact changes to commit."
+          else
+            git commit -m "chore(g7615av5): rebuild BootWeb uImage & AArch64 tools [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="bootweb-g7615av5-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" g7615av5/dist/* --clobber
+          else
+            gh release create "${TAG}" g7615av5/dist/* \
+              --title "G7615AV5 BootWeb (WPS hold entry) & tools" \
+              --notes "Auto-built from g7615av5/bootweb-src: bootweb-g7615av5.uImage, zx_bootweb_ctl, zx_bootweb_ctl_ponwrt, mtd_flash_aarch64, zx_recv(.b64). See SHA256SUMS.txt."
+          fi
