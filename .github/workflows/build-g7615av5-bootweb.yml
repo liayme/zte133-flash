@@ -98,7 +98,7 @@ jobs:
           d = open(p, "rb").read()
           assert struct.unpack(">I", d[:4])[0] == 0x27051956, "bad uImage magic"
           assert 4096 <= len(d) <= 262144, "uImage size out of range"
-          assert struct.unpack(">I", d[12:16])[0] == 0x8f000000, "bad load address"
+          assert struct.unpack(">I", d[16:20])[0] == 0x8f000000, "bad load address"
           print("uImage OK:", len(d), "bytes, name=", d[32:64].rstrip(b"\0").decode())
           PY
 
