@@ -115,7 +115,7 @@ jobs:
           retention-days: 30
 
       - name: Commit built binaries into repo
-        if: ${{ inputs.commit_artifacts != false }}
+        if: ${{ github.event_name == 'push' || inputs.commit_artifacts != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
