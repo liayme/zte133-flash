@@ -20,8 +20,6 @@ on:
       - 'g7615av5/bootweb-src/**'
       - 'g7615av5/tools/**'
       - '.github/workflows/build-g7615av5-bootweb.yml'
-    paths-ignore:
-      - 'g7615av5/dist/**'
 
 permissions:
   contents: write
