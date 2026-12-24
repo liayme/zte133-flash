@@ -19,6 +19,27 @@ void *bw_memset(void *s, int c, size_t n)
 	return s;
 }
 
+/* Newer GCC (13+) can synthesize memcpy/memset calls even in freestanding
+ * builds. Provide minimal libc-style symbols so the -nostdlib link always
+ * succeeds; volatile accesses prevent the compiler from turning these into
+ * recursive calls to themselves. */
+void *memcpy(void *dst, const void *src, size_t n)
+{
+	volatile uint8_t *d = (volatile uint8_t *)dst;
+	const volatile uint8_t *s = (const volatile uint8_t *)src;
+	while (n--)
+		*d++ = *s++;
+	return dst;
+}
+
+void *memset(void *s, int c, size_t n)
+{
+	volatile uint8_t *p = (volatile uint8_t *)s;
+	while (n--)
+		*p++ = (uint8_t)c;
+	return s;
+}
+
 int bw_memcmp(const void *a, const void *b, size_t n)
 {
 	const uint8_t *x = (const uint8_t *)a;
