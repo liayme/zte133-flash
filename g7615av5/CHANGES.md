@@ -49,16 +49,19 @@
 - U-Boot env 引导链：`bootcmd=mw.l 0x8c000000 0; nand read 0x8e000000 0x1100000 0x40000; bootm 0x8e000000; setenv bootargs; bootm 0x8c000000; run bootcmd_orig`，`.flags=bootcmd:sr` 在前。
 - 分区还原与卸载：`bootweb_boot_oem_once()` / `bootweb_restore_oem_boot()` 均先校验 kernel1 OEM magic + CRC32，再恢复 env、清空 mtd6；Web UI 支持上传 mtd8~mtd11 备份还原后端分区。
 
-## 编译（需要 AArch64 交叉工具链，Linux / WSL / Docker）
+## 云端编译（2026-12-24 已完成）
 
-```bash
-cd bootweb-src
-make -C bootweb bootweb-133.uImage ctl/zx_bootweb_ctl CROSS_COMPILE=aarch64-linux-gnu-
-# 或指定 OpenWrt staging 下的 aarch64-openwrt-linux-musl- 工具链
+源码与构建流水线已推送到 `https://github.com/liayme/zte133-flash`：
 
-# 用改造版替换待刷镜像（flash_g7615av5.py 默认读 tools/bootweb-g7615av5.uImage）
-cp bootweb/bootweb-133.uImage ../tools/bootweb-g7615av5.uImage
-cp bootweb/ctl/zx_bootweb_ctl   ../tools/zx_bootweb_ctl
-```
+- `g7615av5/bootweb-src/` —— 本目录源码（含 WPS 按键门与 Mode3 识别）
+- `g7615av5/tools/mtd_flash.c` —— AArch64 MTD 读写助手
+- `.github/workflows/build-g7615av5-bootweb.yml` —— `ubuntu-24.04` + `gcc-aarch64-linux-gnu` 13.3 云端交叉编译
+- `g7615av5/dist/` —— 自动回传的编译产物与 `SHA256SUMS.txt`
 
-若本机暂无交叉编译器，可先使用已发布的 `tools/bootweb-g7615av5.uImage` 走完整流程（WPS 按键入口不生效，但网页刷机与免拆回原厂能力完整），编译改造版后再通过 BootWeb 网页「更新 BootWeb」原地升级，无需拆机或 TTL。
+GCC 13 裸机适配额外修复（已同步回本目录）：
+1. `bootweb/Makefile`：`CFLAGS` 增加 `-fno-tree-loop-distribute-patterns`，新增 `bootweb-g7615av5.uImage` 目标（镜像名 `G7615AV5 BootWeb`，与刷机工具默认路径一致）；
+2. `bootweb/hw.c`：新增 freestanding `memcpy` / `memset`（volatile 字节循环），解决 GCC 13 在 `sha1_sum` 中合成 `memcpy` 调用导致的 `-nostdlib` 链接报错；
+3. 云端安装 `libc6-dev-arm64-cross` 以静态编译 `ctl/zx_bootweb_ctl`。
+
+重新编译：GitHub Actions → **Build G7615AV5 BootWeb & Tools** → Run workflow（勾选 `commit_artifacts` 自动回传，可选 `publish_release`）。
+产物已覆盖本套件 `tools/`，`config.sh` 中的 `BOOTWEB_UIMAGE_SHA` / `MTOOL_SHA` / `ZXCTL_SHA` / `ZXRECV_B64_SHA` 与之对应，可直接执行 `bash run.sh preflight` 核验。
